@@ -1,0 +1,48 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "IsoForge",
+  "version": "0.1.0",
+  "identifier": "dev.relkin.isoforge",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "IsoForge",
+        "width": 1320,
+        "height": 840,
+        "minWidth": 960,
+        "minHeight": 600
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage", "rpm"],
+    "category": "Utility",
+    "shortDescription": "Редактор ISO-образів і запис на USB/розділи",
+    "longDescription": "IsoForge — двопанельний редактор ISO-образів: перегляд, редагування, збірка, хеші, порівняння образів, безпечний запис на USB-накопичувачі та окремі розділи з генерацією меню GRUB2.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": {
+        "depends": ["xorriso", "p7zip-full", "dosfstools", "exfatprogs", "ntfs-3g", "pkexec | policykit-1"]
+      },
+      "rpm": {
+        "depends": ["xorriso", "dosfstools", "exfatprogs", "ntfs-3g", "polkit"]
+      }
+    }
+  }
+}

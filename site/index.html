@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="uk">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>IsoForge — завантаження</title>
+    <link rel="icon" href="app-icon.svg" />
+    <style>
+      :root {
+        --bg: #f4f4f5;
+        --card: #ffffff;
+        --text: #27272a;
+        --muted: #71717a;
+        --line: #e4e4e7;
+        --accent: #1d5ef1;
+        --ok: #059669;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #09090b;
+          --card: #18181b;
+          --text: #e4e4e7;
+          --muted: #a1a1aa;
+          --line: #27272a;
+          --accent: #59a1ff;
+          --ok: #34d399;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.55 Inter, "Segoe UI", Ubuntu, system-ui, sans-serif;
+      }
+      main { max-width: 820px; margin: 0 auto; padding: 40px 16px 64px; }
+      header { display: flex; gap: 18px; align-items: center; margin-bottom: 28px; }
+      header img { width: 72px; height: 72px; }
+      h1 { margin: 0; font-size: 30px; letter-spacing: -0.02em; }
+      .sub { color: var(--muted); margin: 2px 0 0; }
+      .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; margin-bottom: 14px; }
+      .ver { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+      .ver b { font-size: 20px; }
+      .ver span { color: var(--muted); font-size: 13px; }
+      .file { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; padding: 12px 0; border-top: 1px solid var(--line); }
+      .file:first-of-type { border-top: 0; }
+      .kind { font-weight: 600; }
+      .meta { color: var(--muted); font-size: 13px; }
+      code { font: 12px/1.4 "JetBrains Mono", ui-monospace, monospace; word-break: break-all; color: var(--muted); grid-column: 1 / -1; }
+      a.btn { align-self: center; background: var(--accent); color: #fff; text-decoration: none; padding: 7px 14px; border-radius: 8px; font-weight: 600; font-size: 14px; white-space: nowrap; }
+      a.btn.off { opacity: .4; pointer-events: none; }
+      ul { margin: 6px 0 0; padding-left: 20px; }
+      li { margin: 3px 0; }
+      details summary { cursor: pointer; font-weight: 600; }
+      .muted { color: var(--muted); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="app-icon.svg" alt="" />
+        <div>
+          <h1>IsoForge</h1>
+          <p class="sub">Кросплатформний редактор ISO-образів і безпечний запис на USB та розділи</p>
+        </div>
+      </header>
+
+      <div id="current" class="card"><span class="muted">Завантаження…</span></div>
+      <div id="previous"></div>
+
+      <div class="card">
+        <b>Можливості</b>
+        <ul>
+          <li>Двопанельний інтерфейс: файлова система ↔ вміст образу, drag-and-drop, світла й темна теми</li>
+          <li>Перегляд ISO 9660 / Joliet / Rock Ridge нативно; UDF, IMG, ZIP, 7z, WIM — через 7-Zip</li>
+          <li>Додавання, видалення, перейменування, витягування; збірка нового ISO зі збереженням завантажувальних записів</li>
+          <li>SHA-256 / MD5 з автопошуком SHA256SUMS; порівняння двох образів</li>
+          <li>Запис на USB або окремий розділ: Raw або «розпакувати + меню GRUB2» для мультизавантаження</li>
+          <li>Захист системних дисків і розділів, dry-run і підтвердження іменем пристрою</li>
+        </ul>
+      </div>
+      <p class="muted" style="font-size:13px">Перевіряйте SHA-256 завантаженого файлу: <code style="display:inline">sha256sum IsoForge-*.AppImage</code></p>
+    </main>
+    <script>
+      const mb = (n) => (n / 1048576).toFixed(1) + " МБ";
+      const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+      function render(r, title) {
+        const files = (r.files || [])
+          .map(
+            (f) => `<div class="file"><div><div class="kind">${esc(f.kind)}</div><div class="meta">${esc(f.name)} · ${mb(f.size)}</div></div>
+              <a class="btn ${f.url ? "" : "off"}" href="${esc(f.url || "#")}" rel="noopener">Завантажити</a>
+              <code>SHA-256: ${esc(f.sha256)}</code></div>`,
+          )
+          .join("");
+        return `<div class="ver"><b>${title} ${esc(r.version)}</b><span>${esc(r.date)}</span></div>${files}`;
+      }
+      fetch("release.json", { cache: "no-store" })
+        .then((r) => r.json())
+        .then((r) => {
+          document.getElementById("current").innerHTML = render(r, "Версія");
+          if (r.previous) {
+            document.getElementById("previous").innerHTML =
+              `<details class="card"><summary>Попередня версія ${esc(r.previous.version)} (для відкату)</summary><div style="margin-top:10px">${render(r.previous, "Версія")}</div></details>`;
+          }
+        })
+        .catch(() => (document.getElementById("current").innerHTML = '<span class="muted">Немає опублікованих релізів</span>'));
+    </script>
+  </body>
+</html>

@@ -1,0 +1,16 @@
+node_modules/
+dist/
+release/
+src-tauri/target/
+src-tauri/gen/
+*.log
+.mega
+.env
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+
+# Локальні інструкції з секретами — ніколи не комітити
+CLAUDE.md
+claude.md
