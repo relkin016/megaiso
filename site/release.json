@@ -1,0 +1,34 @@
+{
+  "version": "0.1.0",
+  "date": "2026-12-01",
+  "files": [
+    {
+      "name": "IsoForge-0.1.0-amd64.deb",
+      "kind": "Debian / Ubuntu / Mint (.deb)",
+      "size": 3420438,
+      "sha256": "c30d2f07f6800069a64ac389f9f9d1bad92ee284c7dee68db7e4b6fa58c89e9e",
+      "url": ""
+    },
+    {
+      "name": "IsoForge-0.1.0-windows-x64.zip",
+      "kind": "Windows 10/11 (portable, zip)",
+      "size": 3451292,
+      "sha256": "ad6a30754e1a7511af1de8d27390ab35c88978af212b0d8fc29cf76b250555d0",
+      "url": ""
+    },
+    {
+      "name": "IsoForge-0.1.0-x86_64.AppImage",
+      "kind": "AppImage (будь-який Linux)",
+      "size": 81947128,
+      "sha256": "273dfb9476a52ae68b0c03abbb8a4b111f6c207c5e460968cfa661ad447d5537",
+      "url": ""
+    },
+    {
+      "name": "IsoForge-0.1.0-x86_64.rpm",
+      "kind": "Fedora / openSUSE (.rpm)",
+      "size": 3425598,
+      "sha256": "8aa22ac23a9cc60540145f6ba23e82cfca2983c3da93d9c3484822dc21e79375",
+      "url": ""
+    }
+  ]
+}

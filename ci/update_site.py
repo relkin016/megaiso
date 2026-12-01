@@ -28,8 +28,8 @@ def kind(name):
         return "Debian / Ubuntu / Mint (.deb)"
     if name.endswith(".rpm"):
         return "Fedora / openSUSE (.rpm)"
-    if name.endswith(".exe"):
-        return "Windows 10/11 (portable .exe)"
+    if name.endswith(".zip"):
+        return "Windows 10/11 (portable, zip)"
     return name
 
 

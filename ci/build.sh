@@ -39,4 +39,18 @@ b=src-tauri/target/release/bundle
 cp "$b"/deb/*.deb "dist-release/IsoForge-$version-amd64.deb"
 cp "$b"/appimage/*.AppImage "dist-release/IsoForge-$version-x86_64.AppImage" 2>/dev/null || echo "AppImage не зібрано"
 cp "$b"/rpm/*.rpm "dist-release/IsoForge-$version-x86_64.rpm" 2>/dev/null || echo "RPM не зібрано"
+echo "== Windows (x86_64-pc-windows-gnu, крос-збірка)"
+if rustup target list --installed | grep -q x86_64-pc-windows-gnu && command -v x86_64-w64-mingw32-gcc >/dev/null; then
+  W="$HOME/ci/isoforge-win-target"
+  (cd src-tauri && CARGO_TARGET_DIR="$W" cargo build --release --quiet --target x86_64-pc-windows-gnu --features tauri/custom-protocol)
+  python3 -I - "$W/x86_64-pc-windows-gnu/release" "dist-release/IsoForge-$version-windows-x64.zip" <<'PY'
+import sys, zipfile
+src, out = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    z.write(src + "/isoforge.exe", "IsoForge/IsoForge.exe")
+    z.write(src + "/WebView2Loader.dll", "IsoForge/WebView2Loader.dll")
+PY
+else
+  echo "Windows-таргет або mingw-w64 не встановлено — zip для Windows пропущено"
+fi
 (cd dist-release && sha256sum IsoForge-* > SHA256SUMS && cat SHA256SUMS)

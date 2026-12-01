@@ -65,7 +65,7 @@ def sha256(path):
     return h.hexdigest()
 
 
-PATTERN = re.compile(r"IsoForge-(\d+\.\d+\.\d+)-(amd64\.deb|x86_64\.AppImage|x86_64\.rpm|x64-portable\.exe)")
+PATTERN = re.compile(r"IsoForge-(\d+\.\d+\.\d+)-(amd64\.deb|x86_64\.AppImage|x86_64\.rpm|windows-x64\.zip)")
 
 
 def version_key(v):
