@@ -1,7 +1,8 @@
-//! Відкриття образів: ISO 9660 читаємо нативно, UDF-образи (Windows) та інші
-//! формати (zip, 7z, img, wim…) — через 7-Zip, якщо він встановлений.
+//! Відкриття образів: ISO 9660 (Joliet, Rock Ridge) та UDF (образи Windows, DVD) читаємо нативно,
+//! інші формати (zip, 7z, img, wim…) — через 7-Zip, якщо він встановлений.
 
 use crate::domain::iso9660::{self, Extent, IsoInfo};
+use crate::domain::udf;
 use crate::error::{AppError, AppResult};
 use crate::proc;
 use crate::tools::{self, Tool};
@@ -17,8 +18,17 @@ use std::sync::atomic::AtomicBool;
 pub enum ImageKind {
     /// Нативно прочитаний ISO 9660.
     Iso9660,
+    /// Нативно прочитаний UDF (у т.ч. гібрид ISO 9660 + UDF). Рядок — ревізія, напр. "1.02".
+    Udf(String),
     /// Прочитано через 7-Zip (формат за його класифікацією: Udf, Zip, 7z…).
     SevenZip(String),
+}
+
+impl ImageKind {
+    /// Вміст читається напряму з файлу образу (без 7-Zip).
+    pub fn is_native(&self) -> bool {
+        matches!(self, ImageKind::Iso9660 | ImageKind::Udf(_))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +39,19 @@ pub struct ImageEntry {
     pub size: u64,
     pub mtime: Option<i64>,
     pub extents: Vec<Extent>,
+}
+
+/// Каталог, куди при перезбиранні кладуться приховані образи El Torito (у ISO 9660 / Joliet — прихований).
+pub const HIDDEN_BOOT_DIR: &str = "megaiso-boot";
+
+#[derive(Debug, Clone)]
+pub struct BootFile {
+    pub entry: iso9660::BootEntry,
+    pub path: String,
+    pub info_table: bool,
+    /// Образ не є файлом файлової системи («прихований», напр. Grub4Dos у WinPE-збірках):
+    /// ділянка вихідного образу, яку треба витягти в окремий файл для перезбирання.
+    pub hidden: Option<Extent>,
 }
 
 #[derive(Debug, Clone)]
@@ -59,9 +82,14 @@ impl OpenedImage {
             .map(|i| &self.entries[i])
     }
 
-    /// Чи може xorriso взяти цей образ як `-indev` (тобто це справжній ISO 9660).
+    /// Чи може xorriso взяти цей образ як `-indev`: дерево сесії збудовано з ISO 9660,
+    /// тож операції редагування відповідають саме тим шляхам, які бачить xorriso.
     pub fn xorriso_indev_ok(&self) -> bool {
-        self.iso.is_some()
+        self.kind == ImageKind::Iso9660 && self.iso.is_some()
+    }
+
+    pub fn is_udf(&self) -> bool {
+        matches!(self.kind, ImageKind::Udf(_)) || self.iso.as_ref().is_some_and(|i| i.has_udf)
     }
 
     pub fn content_size(&self) -> u64 {
@@ -74,6 +102,76 @@ impl OpenedImage {
 
     pub fn file_count(&self) -> usize {
         self.entries.iter().filter(|e| !e.is_dir).count()
+    }
+
+    /// Файли образу, на які посилається каталог El Torito: (запис, шлях, чи є boot-info-table).
+    /// Записи без файлу у файловій системі повертаються як приховані (`hidden`) з оціненим розміром.
+    pub fn boot_files(&self) -> Vec<BootFile> {
+        let Some(info) = &self.iso else { return Vec::new() };
+        if !self.kind.is_native() {
+            return Vec::new();
+        }
+        let by_pos = |lba: u32| {
+            let pos = lba as u64 * iso9660::SECTOR;
+            self.entries.iter().find(|e| !e.is_dir && e.extents.first().is_some_and(|x| x.pos == pos))
+        };
+        // Початки всіх зайнятих ділянок — щоб оцінити розмір прихованого образу (до наступної ділянки).
+        let mut starts: Vec<u64> = self
+            .entries
+            .iter()
+            .flat_map(|e| e.extents.iter().map(|x| x.pos))
+            .filter(|&p| p != Extent::SPARSE)
+            .chain(info.boot_entries.iter().map(|b| b.lba as u64 * iso9660::SECTOR))
+            .chain(info.boot_catalog_lba.map(|l| l as u64 * iso9660::SECTOR))
+            .collect();
+        starts.sort_unstable();
+        let file_size = self.file_size;
+        let mut f = File::open(&self.path).ok();
+        info.boot_entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| {
+                let pos = b.lba as u64 * iso9660::SECTOR;
+                let (path, hidden) = match by_pos(b.lba) {
+                    Some(e) => (e.path.clone(), None),
+                    None => {
+                        if b.lba < 17 || pos >= file_size {
+                            return None;
+                        }
+                        let next = starts.iter().copied().find(|&p| p > pos).unwrap_or(file_size).min(file_size);
+                        let gap = next - pos;
+                        let len = match b.media {
+                            1 => 1_228_800,
+                            2 => 1_474_560,
+                            3 => 2_949_120,
+                            // Без емуляції: якщо вказано повний розмір (EFI-образи) — він; інакше до наступної ділянки.
+                            0 if b.sectors > 4 => b.sectors as u64 * 512,
+                            _ => gap.min(64 << 20),
+                        };
+                        let len = len.min(file_size - pos);
+                        let plat = if b.platform == 0xEF { "uefi" } else { "bios" };
+                        (format!("/{HIDDEN_BOOT_DIR}/{}-{plat}.img", i + 1), Some(Extent { pos, len }))
+                    }
+                };
+                // Boot-info-table (mkisofs -boot-info-table): у байтах 8..16 — LBA PVD (16) і самого файлу.
+                let mut head = [0u8; 16];
+                let info_table = f.as_mut().is_some_and(|f| {
+                    use std::io::{Read, Seek, SeekFrom};
+                    f.seek(SeekFrom::Start(pos)).is_ok()
+                        && f.read_exact(&mut head).is_ok()
+                        && u32::from_le_bytes([head[8], head[9], head[10], head[11]]) == 16
+                        && u32::from_le_bytes([head[12], head[13], head[14], head[15]]) == b.lba
+                });
+                Some(BootFile { entry: *b, path, info_table, hidden })
+            })
+            .collect()
+    }
+
+    /// Шлях файлу каталогу El Torito, якщо він видимий у дереві (напр. isolinux/boot.cat).
+    pub fn boot_catalog_path(&self) -> Option<String> {
+        let lba = self.iso.as_ref()?.boot_catalog_lba?;
+        let pos = lba as u64 * iso9660::SECTOR;
+        self.entries.iter().find(|e| !e.is_dir && e.extents.first().is_some_and(|x| x.pos == pos)).map(|e| e.path.clone())
     }
 
     pub fn paths(&self) -> Vec<String> {
@@ -100,54 +198,95 @@ pub fn open_image(path: &Path) -> AppResult<OpenedImage> {
         let mut r = BufReader::new(File::open(path)?);
         iso9660::read_iso(&mut r)
     };
+    // UDF читаємо, якщо його оголошено у Volume Recognition Sequence або якщо ISO 9660 немає взагалі.
+    let want_udf = native.as_ref().map(|i| i.info.has_udf).unwrap_or(true);
+    let udf_img = if want_udf {
+        let mut r = BufReader::new(File::open(path)?);
+        Some(udf::read_udf(&mut r))
+    } else {
+        None
+    };
 
-    match native {
-        Ok(img) => {
-            for s in img.skipped.iter().take(5) {
-                warnings.push(format!("Пропущено небезпечний або зациклений запис: {s}"));
-            }
-            let stub = img.entries.iter().filter(|e| !e.is_dir).count() <= 3;
-            if img.info.has_udf && stub {
-                // Типовий образ Windows: ISO 9660 містить лише README, справжній вміст — в UDF.
-                if tools::find(Tool::SevenZip).is_some() {
-                    let mut via7z = list_7z(path)?;
-                    via7z.iso = Some(img.info);
-                    via7z.warnings.insert(
-                        0,
-                        "Образ містить файлову систему UDF (типово для Windows) — вміст показано через 7-Zip. \
-                         Під час збірки нового ISO UDF не зберігається."
-                            .into(),
-                    );
-                    return Ok(via7z);
+    match (native, udf_img) {
+        (Ok(img), Some(Ok(u))) => {
+            // Гібрид ISO 9660 + UDF. Для образів Windows ISO 9660 часто містить лише README
+            // (або обрізані розміри файлів > 4 ГБ через -allow-limited-size) — повний вміст і
+            // Unicode-імена має саме UDF, тож показуємо його, якщо він не біднішій за ISO 9660.
+            let iso_files = img.entries.iter().filter(|e| !e.is_dir).count();
+            let udf_files = u.entries.iter().filter(|e| !e.is_dir).count();
+            if udf_files >= iso_files && udf_files > 0 {
+                for s in u.skipped.iter().take(5) {
+                    warnings.push(format!("UDF: пропущено запис {s}"));
                 }
-                warnings.push(format!(
-                    "Образ містить UDF, а ISO 9660-частина майже порожня. Щоб побачити справжній вміст, встановіть 7-Zip: {}",
-                    tools::install_hint(Tool::SevenZip)
-                ));
-            } else if img.info.has_udf {
-                warnings.push("Образ містить також UDF; редагування працює з деревом ISO 9660/Joliet.".into());
+                let mut info = img.info;
+                info.names_from = format!("UDF {}", u.revision_text());
+                if info.volume_id.is_empty() {
+                    info.volume_id = u.volume_id.clone();
+                }
+                return Ok(OpenedImage {
+                    path: path.to_path_buf(),
+                    file_size,
+                    kind: ImageKind::Udf(u.revision_text()),
+                    iso: Some(info),
+                    entries: from_iso(u.entries),
+                    warnings,
+                });
             }
+            warnings.push("Образ містить також UDF; показано дерево ISO 9660/Joliet (воно повніше).".into());
+            Ok(iso_opened(path, file_size, img, warnings))
+        }
+        (Ok(img), udf_res) => {
+            if let Some(Err(e)) = udf_res {
+                if img.entries.iter().filter(|e| !e.is_dir).count() <= 3 {
+                    warnings.push(format!("UDF-частину не вдалося прочитати ({e}); показано ISO 9660"));
+                }
+            }
+            Ok(iso_opened(path, file_size, img, warnings))
+        }
+        (Err(_), Some(Ok(u))) => {
+            // Чистий UDF без ISO 9660 (mkudffs, деякі DVD/BD).
+            let info = IsoInfo {
+                volume_id: u.volume_id.clone(),
+                has_udf: true,
+                volume_bytes: file_size,
+                names_from: format!("UDF {}", u.revision_text()),
+                ..Default::default()
+            };
             Ok(OpenedImage {
                 path: path.to_path_buf(),
                 file_size,
-                kind: ImageKind::Iso9660,
-                iso: Some(img.info),
-                entries: from_iso(img.entries),
-                warnings,
+                kind: ImageKind::Udf(u.revision_text()),
+                iso: Some(info),
+                entries: from_iso(u.entries),
+                warnings: u.skipped.iter().take(5).map(|s| format!("UDF: пропущено запис {s}")).collect(),
             })
         }
-        Err(native_err) => match tools::find(Tool::SevenZip) {
+        (Err(native_err), _) => match tools::find(Tool::SevenZip) {
             Some(_) => list_7z(path).map_err(|e| {
                 AppError::with_hint(
-                    format!("Не вдалося відкрити образ: ISO 9660 — {native_err}; 7-Zip — {}", e.message),
+                    format!("Не вдалося відкрити образ: ISO 9660/UDF — {native_err}; 7-Zip — {}", e.message),
                     "Перевірте, що файл не пошкоджений і є образом диска або архівом",
                 )
             }),
             None => Err(AppError::with_hint(
-                format!("Файл не розпізнано як ISO 9660 ({native_err})"),
-                format!("Для інших форматів (UDF, IMG, ZIP, 7z, WIM…) встановіть 7-Zip: {}", tools::install_hint(Tool::SevenZip)),
+                format!("Файл не розпізнано як ISO 9660 або UDF ({native_err})"),
+                format!("Для інших форматів (IMG, ZIP, 7z, WIM…) встановіть 7-Zip: {}", tools::install_hint(Tool::SevenZip)),
             )),
         },
+    }
+}
+
+fn iso_opened(path: &Path, file_size: u64, img: iso9660::IsoImage, mut warnings: Vec<String>) -> OpenedImage {
+    for s in img.skipped.iter().take(5) {
+        warnings.insert(0, format!("Пропущено небезпечний або зациклений запис: {s}"));
+    }
+    OpenedImage {
+        path: path.to_path_buf(),
+        file_size,
+        kind: ImageKind::Iso9660,
+        iso: Some(img.info),
+        entries: from_iso(img.entries),
+        warnings,
     }
 }
 
@@ -314,7 +453,7 @@ pub fn extract(
     progress: &mut ExtractProgress<'_>,
 ) -> AppResult<()> {
     match img.kind {
-        ImageKind::Iso9660 => extract_native(img, src, dest, strict_names, progress),
+        ImageKind::Iso9660 | ImageKind::Udf(_) => extract_native(img, src, dest, strict_names, progress),
         ImageKind::SevenZip(_) => extract_7z(img, src, dest, strict_names, cancel, progress),
     }
 }
@@ -378,7 +517,7 @@ fn extract_7z(
     let exe = tools::require(Tool::SevenZip)?;
     let parent = dest.parent().ok_or("некоректний шлях призначення")?;
     std::fs::create_dir_all(parent)?;
-    let stage = parent.join(format!(".isoforge-stage-{}", std::process::id()));
+    let stage = parent.join(format!(".megaiso-stage-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage)?;
     struct Cleanup(PathBuf);

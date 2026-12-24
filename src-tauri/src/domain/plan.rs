@@ -1,6 +1,7 @@
 //! Dry-run: перевірки та покроковий план перед збіркою ISO або записом на пристрій.
 //! Усі функції чисті — факти про систему передаються як аргументи.
 
+use super::bootspec::BootSpec;
 use super::devices::{BlockDevice, DevKind};
 use super::grub::{self, BootDetect, Family, GrubTarget};
 use super::guard;
@@ -55,12 +56,63 @@ pub const FAT32_MAX_FILE: u64 = 4 * 1024 * 1024 * 1024 - 1;
 
 // ============================ Збірка ISO ============================
 
+/// Файлова система нового образу.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum IsoFormat {
+    /// UDF для образів Windows (або якщо вихідний образ має UDF), інакше ISO 9660.
+    #[default]
+    Auto,
+    /// ISO 9660 + Joliet + Rock Ridge через xorriso (Linux live-образи, гібридний MBR/GPT).
+    Iso,
+    /// ISO 9660 + Joliet + UDF через genisoimage / oscdimg (інсталятори Windows, файли > 4 ГБ).
+    Udf,
+}
+
+impl IsoFormat {
+    pub fn id(self) -> &'static str {
+        match self {
+            IsoFormat::Auto => "auto",
+            IsoFormat::Iso => "iso",
+            IsoFormat::Udf => "udf",
+        }
+    }
+}
+
+/// Автовибір формату:
+/// * вихідний образ має UDF → UDF (інакше втратимо Unicode-імена й файли > 4 ГБ у Windows);
+/// * чистий ISO 9660 → xorriso: він побайтно відтворює завантаження (El Torito, MBR/GPT, EFI-розділи),
+///   крім випадку інсталятора Windows з файлом > 4 ГБ;
+/// * новий образ із вмістом Windows → UDF.
+pub fn resolve_format(requested: IsoFormat, base_has_udf: bool, has_base: bool, windows_like: bool, largest_file: u64) -> IsoFormat {
+    let udf = base_has_udf || (windows_like && (!has_base || largest_file > FAT32_MAX_FILE));
+    match requested {
+        IsoFormat::Auto if udf => IsoFormat::Udf,
+        IsoFormat::Auto => IsoFormat::Iso,
+        f => f,
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildOptions {
     pub output: String,
     pub volume_id: String,
     pub keep_boot: bool,
+    #[serde(default)]
+    pub format: IsoFormat,
+    /// Записати поруч «<образ>.sha256» з хешем зібраного файлу.
+    #[serde(default = "yes")]
+    pub write_sidecar: bool,
+    /// Windows: efisys_noprompt.bin (UEFI без «Press any key to boot from CD»).
+    #[serde(default)]
+    pub efi_no_prompt: bool,
+}
+
+impl BuildOptions {
+    pub fn new(output: impl Into<String>, volume_id: impl Into<String>) -> Self {
+        BuildOptions { output: output.into(), volume_id: volume_id.into(), keep_boot: true, format: IsoFormat::Auto, write_sidecar: true, efi_no_prompt: false }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -75,7 +127,14 @@ pub struct BuildFacts {
     pub summary: ChangeSummary,
     pub largest_file: u64,
     pub missing_sources: Vec<String>,
-    pub xorriso: Result<(), (String, String)>,
+    /// Остаточний формат (після автовибору).
+    pub format: IsoFormat,
+    /// Утиліта збірки: Ok(назва) або (помилка, підказка встановлення).
+    pub tool: Result<String, (String, String)>,
+    /// Завантажувальні файли для збірки з каталогу (UDF).
+    pub boot: BootSpec,
+    /// Кількість імен із символами поза BMP (емодзі) — genisoimage не може записати їх у Joliet/UDF.
+    pub non_bmp_names: usize,
     pub output_exists: bool,
     pub output_dir_exists: bool,
     pub output_dir_writable: bool,
@@ -89,6 +148,10 @@ pub struct BuildPlan {
     pub output: String,
     pub volume_id: String,
     pub mode: String,
+    /// "iso" або "udf".
+    pub format: String,
+    pub tool: String,
+    pub boot: BootSpec,
     pub summary: ChangeSummary,
     pub estimated_size: u64,
     pub free_space: Option<u64>,
@@ -112,8 +175,9 @@ pub fn plan_build(opts: &BuildOptions, f: &BuildFacts, ops_preview: Vec<String>)
         "repack"
     };
 
-    match &f.xorriso {
-        Ok(()) => c.push(chk(Level::Ok, "xorriso знайдено")),
+    let udf = f.format == IsoFormat::Udf;
+    match &f.tool {
+        Ok(name) => c.push(chk(Level::Ok, format!("{name} знайдено ({})", if udf { "ISO 9660 + Joliet + UDF" } else { "ISO 9660 + Joliet + Rock Ridge" }))),
         Err((m, h)) => c.push(chk_h(Level::Block, m.clone(), h.clone())),
     }
     if opts.output.trim().is_empty() {
@@ -139,6 +203,8 @@ pub fn plan_build(opts: &BuildOptions, f: &BuildFacts, ops_preview: Vec<String>)
         c.push(chk(Level::Warn, "Порожня мітка тому"));
     } else if vid.chars().count() > 32 {
         c.push(chk(Level::Block, "Мітка тому довша за 32 символи"));
+    } else if udf && !vid.is_ascii() {
+        c.push(chk(Level::Info, "Мітка з не-ASCII символами: у ISO 9660 її буде транслітеровано, у Joliet/UDF збережено"));
     }
     if f.summary.live_files == 0 && f.summary.added_dirs == 0 && !f.has_base {
         c.push(chk_h(Level::Block, "Образ порожній", "Додайте файли перетягуванням з лівої панелі"));
@@ -155,24 +221,70 @@ pub fn plan_build(opts: &BuildOptions, f: &BuildFacts, ops_preview: Vec<String>)
         ));
     }
     if f.largest_file > FAT32_MAX_FILE {
-        c.push(chk(Level::Info, format!("Є файл більший за 4 ГБ ({}) — буде використано ISO 9660 level 3", human(f.largest_file))));
+        c.push(chk(
+            Level::Info,
+            if udf {
+                format!("Є файл більший за 4 ГБ ({}) — повний розмір буде в UDF", human(f.largest_file))
+            } else {
+                format!("Є файл більший за 4 ГБ ({}) — буде використано ISO 9660 level 3", human(f.largest_file))
+            },
+        ));
     }
-    if f.has_base && f.base_has_boot {
-        if mode == "edit" && opts.keep_boot {
-            c.push(chk(Level::Ok, "Завантажувальні записи (El Torito, MBR/GPT) буде відтворено з вихідного образу"));
-        } else if mode == "edit" {
-            c.push(chk(Level::Warn, "Завантажувальні записи буде відкинуто — новий образ не завантажуватиметься"));
-        } else {
-            c.push(chk(Level::Warn, "Вихідний образ читається через 7-Zip — завантажувальні записи не буде перенесено"));
+    if udf {
+        if !opts.keep_boot {
+            if f.boot.is_bootable() {
+                c.push(chk(Level::Warn, "Завантажувальні записи вимкнено — новий образ не завантажуватиметься"));
+            }
+        } else if f.boot.is_bootable() {
+            c.push(chk(Level::Ok, format!("Завантаження El Torito — {}", f.boot.describe())));
+            if f.boot.bios.is_none() {
+                c.push(chk(Level::Info, "BIOS-завантажувача не знайдено — образ завантажуватиметься лише в UEFI"));
+            } else if f.boot.efi.is_none() {
+                c.push(chk(Level::Info, "UEFI-образу не знайдено — образ завантажуватиметься лише в BIOS"));
+            }
+        } else if f.base_has_boot {
+            c.push(chk_h(
+                Level::Warn,
+                "Не знайдено файлів завантажувача (etfsboot.com / efisys.bin / isolinux.bin) — образ не буде завантажувальним",
+                "Для Linux-образів оберіть формат ISO 9660 (xorriso відтворить записи вихідного образу)",
+            ));
         }
-    }
-    if f.base_has_udf {
-        c.push(chk(Level::Warn, "UDF-частина вихідного образу не зберігається (буде ISO 9660 + Rock Ridge + Joliet)"));
+        if f.has_base {
+            c.push(chk(Level::Info, "Вміст вихідного образу буде тимчасово розпаковано поруч з файлом результату"));
+        }
+        if f.non_bmp_names > 0 && f.tool.as_deref().is_ok_and(|t| t != "oscdimg") {
+            c.push(chk_h(
+                Level::Warn,
+                format!("Імен із символами поза BMP (емодзі тощо): {} — у Joliet/UDF ці символи буде замінено на «_»", f.non_bmp_names),
+                "Кирилиця, CJK та інші символи BMP зберігаються повністю. Для імен з емодзі оберіть формат ISO 9660 (xorriso, Joliet UTF-16)",
+            ));
+        }
+    } else {
+        if f.has_base && f.base_has_boot {
+            if mode == "edit" && opts.keep_boot {
+                c.push(chk(Level::Ok, "Завантажувальні записи (El Torito, MBR/GPT) буде відтворено з вихідного образу"));
+            } else if mode == "edit" {
+                c.push(chk(Level::Warn, "Завантажувальні записи буде відкинуто — новий образ не завантажуватиметься"));
+            } else {
+                c.push(chk_h(
+                    Level::Warn,
+                    "Вихідний образ не є ISO 9660 — завантажувальні записи не буде перенесено",
+                    "Оберіть формат UDF: завантажувач буде знайдено за вмістом образу",
+                ));
+            }
+        }
+        if f.base_has_udf {
+            c.push(chk_h(
+                Level::Warn,
+                "UDF-частина вихідного образу не зберігається (буде ISO 9660 + Rock Ridge + Joliet)",
+                "Для інсталяторів Windows оберіть формат UDF",
+            ));
+        }
     }
 
     let estimated = estimate_iso_size(f.summary.live_bytes, f.summary.live_files);
     // Для перепакування потрібне ще тимчасове розпакування.
-    let need = if mode == "repack" { estimated + f.base_content_size } else { estimated };
+    let need = if mode == "repack" || (udf && f.has_base) { estimated + f.base_content_size } else { estimated };
     match f.free_space {
         Some(free) if free < need => c.push(chk_h(
             Level::Block,
@@ -182,12 +294,16 @@ pub fn plan_build(opts: &BuildOptions, f: &BuildFacts, ops_preview: Vec<String>)
         Some(free) => c.push(chk(Level::Ok, format!("Вільного місця достатньо: {} (потрібно ≈{})", human(free), human(need)))),
         None => c.push(chk(Level::Warn, "Не вдалося визначити вільне місце")),
     }
-    c.push(chk(Level::Info, format!("Операцій xorriso: {}", f.op_count)));
+    c.push(chk(Level::Info, format!("Операцій редагування: {}", f.op_count)));
+    c.push(chk(Level::Info, "Після збірки буде пораховано SHA-256 образу"));
 
     BuildPlan {
         output: opts.output.clone(),
         volume_id: vid.to_string(),
         mode: mode.into(),
+        format: f.format.id().into(),
+        tool: f.tool.clone().unwrap_or_default(),
+        boot: f.boot.clone(),
         summary: f.summary.clone(),
         estimated_size: estimated,
         free_space: f.free_space,
@@ -469,7 +585,7 @@ pub fn plan_write(req: &WriteRequest, dev: &BlockDevice, disk: &BlockDevice, img
             if req.copy_iso_for_loopback {
                 steps.push(format!("Скопіювати ISO у /isos/{} для loopback", img.file_name));
             }
-            steps.push("Визначити UUID файлової системи та записати isoforge/grub.cfg на розділ".into());
+            steps.push("Визначити UUID файлової системи та записати megaiso/grub.cfg на розділ".into());
             steps.push("Відмонтувати розділ".into());
             new_label = Some(label);
         }
@@ -482,12 +598,12 @@ pub fn plan_write(req: &WriteRequest, dev: &BlockDevice, disk: &BlockDevice, img
         if env.can_elevate {
             c.push(chk(Level::Info, "Потрібні права адміністратора — система запитає пароль (pkexec)"));
         } else if env.windows {
-            c.push(chk_h(Level::Block, "Потрібні права адміністратора", "Перезапустіть IsoForge через «Запуск від імені адміністратора»"));
+            c.push(chk_h(Level::Block, "Потрібні права адміністратора", "Перезапустіть MegaISO через «Запуск від імені адміністратора»"));
         } else {
             c.push(chk_h(
                 Level::Block,
                 "Потрібні права root, а pkexec не знайдено",
-                "Встановіть polkit (pkexec) або запустіть IsoForge через sudo",
+                "Встановіть polkit (pkexec) або запустіть MegaISO через sudo",
             ));
         }
     }
@@ -630,7 +746,10 @@ mod tests {
             summary: ChangeSummary { live_files: 3, live_bytes: 1000, ..Default::default() },
             largest_file: 500,
             missing_sources: vec![],
-            xorriso: Ok(()),
+            format: IsoFormat::Iso,
+            tool: Ok("xorriso".into()),
+            boot: BootSpec::default(),
+            non_bmp_names: 0,
             output_exists: false,
             output_dir_exists: true,
             output_dir_writable: true,
@@ -641,7 +760,7 @@ mod tests {
 
     #[test]
     fn build_plan_checks() {
-        let o = BuildOptions { output: "/x/out.iso".into(), volume_id: "VOL".into(), keep_boot: true };
+        let o = BuildOptions::new("/x/out.iso", "VOL");
         let p = plan_build(&o, &build_facts(), vec![]);
         assert!(p.can_proceed, "{:?}", p.checks);
         assert_eq!(p.mode, "edit");
@@ -654,7 +773,7 @@ mod tests {
         assert!(!plan_build(&o, &f, vec![]).can_proceed);
 
         let mut f = build_facts();
-        f.xorriso = Err(("Не знайдено xorriso".into(), "sudo apt install xorriso".into()));
+        f.tool = Err(("Не знайдено xorriso".into(), "sudo apt install xorriso".into()));
         let p = plan_build(&o, &f, vec![]);
         assert!(!p.can_proceed);
         assert_eq!(p.checks[0].hint.as_deref(), Some("sudo apt install xorriso"));
@@ -665,6 +784,37 @@ mod tests {
 
         let long = BuildOptions { volume_id: "X".repeat(33), ..o };
         assert!(!plan_build(&long, &build_facts(), vec![]).can_proceed);
+    }
+
+    #[test]
+    fn udf_plan_and_format_choice() {
+        use crate::domain::bootspec;
+        assert_eq!(resolve_format(IsoFormat::Auto, true, true, false, 0), IsoFormat::Udf);
+        assert_eq!(resolve_format(IsoFormat::Auto, false, false, true, 0), IsoFormat::Udf, "новий образ Windows");
+        assert_eq!(resolve_format(IsoFormat::Auto, false, true, true, 100), IsoFormat::Iso, "WinPE на ISO 9660 — xorriso");
+        assert_eq!(resolve_format(IsoFormat::Auto, false, true, true, 5 << 30), IsoFormat::Udf, "файл > 4 ГБ");
+        assert_eq!(resolve_format(IsoFormat::Auto, false, false, false, 0), IsoFormat::Iso);
+        assert_eq!(resolve_format(IsoFormat::Iso, true, true, true, 0), IsoFormat::Iso);
+
+        let o = BuildOptions::new("/x/out.iso", "WIN_ESD");
+        let mut f = build_facts();
+        f.format = IsoFormat::Udf;
+        f.tool = Ok("genisoimage".into());
+        f.base_has_udf = true;
+        f.boot = bootspec::detect(&["/boot/etfsboot.com".to_string(), "/efi/microsoft/boot/efisys.bin".to_string()], false);
+        let p = plan_build(&o, &f, vec![]);
+        assert!(p.can_proceed, "{:?}", p.checks);
+        assert_eq!(p.format, "udf");
+        assert!(p.checks.iter().any(|c| c.message.contains("BIOS: boot/etfsboot.com")));
+        assert!(!p.checks.iter().any(|c| c.message.contains("UDF-частина")));
+        // Розпакування вихідного образу враховується у вільному місці.
+        f.free_space = Some(estimate_iso_size(1000, 3) + 500);
+        assert!(!plan_build(&o, &f, vec![]).can_proceed);
+        // Немає завантажувача при завантажувальному вихідному образі — попередження.
+        let mut f = build_facts();
+        f.format = IsoFormat::Udf;
+        let p = plan_build(&o, &f, vec![]);
+        assert!(p.checks.iter().any(|c| c.level == Level::Warn && c.message.contains("не буде завантажувальним")));
     }
 
     #[test]

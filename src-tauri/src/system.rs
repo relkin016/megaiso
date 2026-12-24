@@ -41,7 +41,7 @@ pub fn free_space(dir: &Path) -> Option<u64> {
 }
 
 pub fn dir_writable(dir: &Path) -> bool {
-    let probe = dir.join(format!(".isoforge-probe-{}", std::process::id()));
+    let probe = dir.join(format!(".megaiso-probe-{}", std::process::id()));
     match std::fs::File::create(&probe) {
         Ok(_) => {
             let _ = std::fs::remove_file(&probe);

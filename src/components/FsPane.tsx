@@ -10,6 +10,7 @@ import {
   GitCompareArrows,
   HardDrive,
   Home,
+  Layers,
   PlusSquare,
   RefreshCw,
   Search,
@@ -17,7 +18,7 @@ import {
   Usb,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { isImageName, type FsEntry } from "../lib/api";
+import { isImageName, isWimName, type FsEntry } from "../lib/api";
 import { bytes, date, plural } from "../lib/format";
 import { nextSelection } from "../lib/selection";
 import { fsDropKey, useStore } from "../store";
@@ -105,6 +106,12 @@ export function FsPane() {
         icon: <ShieldCheck className="h-4 w-4" />,
         onClick: () => set({ dialog: { kind: "hash", paths: plain.map((x) => x.path) } }),
       },
+      plain.length > 0 &&
+        plain.every((x) => isWimName(x.name)) && {
+          label: plain.length > 1 ? "Об'єднати редакції WIM/ESD…" : "Редакції WIM/ESD…",
+          icon: <Layers className="h-4 w-4" />,
+          onClick: () => set({ dialog: { kind: "wim", sources: plain.map((x) => x.path) } }),
+        },
       images.length === 2 && {
         label: "Порівняти ці образи…",
         icon: <GitCompareArrows className="h-4 w-4" />,

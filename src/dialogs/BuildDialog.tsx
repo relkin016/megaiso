@@ -1,8 +1,8 @@
 import { save } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, ChevronRight, FolderSearch, Hammer, ScanSearch } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Button, CheckList, Checkbox, Field, Modal, ProgressBar } from "../components/ui";
-import { api, type BuildPlan } from "../lib/api";
+import { Button, CheckList, Checkbox, CopyButton, Field, Modal, ProgressBar } from "../components/ui";
+import { api, type BuildOptions, type BuildPlan, type BuildResult, type IsoFormat } from "../lib/api";
 import { baseName, bytes, dirName, joinPath } from "../lib/format";
 import { useStore } from "../store";
 
@@ -22,6 +22,10 @@ export function BuildDialog() {
   const [output, setOutput] = useState(defaultName);
   const [volumeId, setVolumeId] = useState(session.volumeId);
   const [keepBoot, setKeepBoot] = useState(true);
+  const [format, setFormat] = useState<IsoFormat>("auto");
+  const [writeSidecar, setWriteSidecar] = useState(true);
+  const [efiNoPrompt, setEfiNoPrompt] = useState(false);
+  const opts: BuildOptions = { output, volumeId, keepBoot, format, writeSidecar, efiNoPrompt };
   const [plan, setPlan] = useState<BuildPlan | null>(null);
   const [checking, setChecking] = useState(false);
   const [showOps, setShowOps] = useState(false);
@@ -32,7 +36,7 @@ export function BuildDialog() {
     const t = setTimeout(async () => {
       setChecking(true);
       try {
-        setPlan(await api.buildPlan({ output, volumeId, keepBoot }));
+        setPlan(await api.buildPlan({ output, volumeId, keepBoot, format, writeSidecar, efiNoPrompt }));
       } catch (e) {
         fail(e);
       } finally {
@@ -40,7 +44,7 @@ export function BuildDialog() {
       }
     }, 250);
     return () => clearTimeout(t);
-  }, [output, volumeId, keepBoot, fail]);
+  }, [output, volumeId, keepBoot, format, writeSidecar, efiNoPrompt, fail]);
 
   const pick = async () => {
     const p = await save({ title: "Зберегти ISO як", defaultPath: output, filters: [{ name: "ISO", extensions: ["iso"] }] });
@@ -49,7 +53,7 @@ export function BuildDialog() {
 
   const start = async () => {
     try {
-      const id = await api.buildStart({ output, volumeId, keepBoot });
+      const id = await api.buildStart(opts);
       setTaskId(id);
       set({ bottomOpen: true, bottomTab: "tasks", session: { ...session, volumeId } });
     } catch (e) {
@@ -58,7 +62,19 @@ export function BuildDialog() {
   };
 
   const running = task && (task.state === "running" || task.state === "queued");
-  const modeText = plan?.mode === "edit" ? "редагування вихідного ISO" : plan?.mode === "repack" ? "перепакування (через 7-Zip)" : "новий образ";
+  const result: BuildResult | null = task?.state === "done" ? task.result : null;
+  const fsText = plan?.format === "udf" ? "ISO 9660 + UDF" : "ISO 9660 + RR";
+  const modeText =
+    plan?.format === "udf"
+      ? plan.mode === "new"
+        ? `новий, ${fsText}`
+        : `перезбірка, ${fsText}`
+      : plan?.mode === "edit"
+        ? `редагування, ${fsText}`
+        : plan?.mode === "repack"
+          ? `перепакування, ${fsText}`
+          : `новий, ${fsText}`;
+  const bootable = !!(plan?.boot.bios || plan?.boot.efi);
 
   return (
     <Modal
@@ -103,13 +119,32 @@ export function BuildDialog() {
           <input className="input" value={volumeId} maxLength={32} onChange={(e) => setVolumeId(e.target.value)} />
         </Field>
       </div>
-      {session.iso?.hasElTorito && (
-        <div className="mt-3">
-          <Checkbox checked={keepBoot} onChange={setKeepBoot}>
-            Зберегти завантажувальні записи (El Torito, гібридний MBR/GPT)
+      <div className="mt-3 grid grid-cols-[220px_1fr] items-start gap-3">
+        <Field label="Файлова система">
+          <select className="input" value={format} onChange={(e) => setFormat(e.target.value as IsoFormat)}>
+            <option value="auto">Авто{plan ? ` (${plan.format === "udf" ? "UDF" : "ISO 9660"})` : ""}</option>
+            <option value="iso">ISO 9660 + Joliet + Rock Ridge (xorriso)</option>
+            <option value="udf">ISO 9660 + Joliet + UDF (Windows, &gt; 4 ГБ)</option>
+          </select>
+        </Field>
+        <div className="space-y-1.5 pt-5">
+          {(session.iso?.hasElTorito || bootable) && (
+            <Checkbox checked={keepBoot} onChange={setKeepBoot}>
+              {plan?.format === "udf"
+                ? "Завантажувальний образ (El Torito BIOS + UEFI за вмістом образу)"
+                : "Зберегти завантажувальні записи (El Torito, гібридний MBR/GPT)"}
+            </Checkbox>
+          )}
+          {plan?.format === "udf" && plan.boot.layout === "windows" && keepBoot && (
+            <Checkbox checked={efiNoPrompt} onChange={setEfiNoPrompt}>
+              UEFI без «Press any key to boot from CD» (efisys_noprompt.bin)
+            </Checkbox>
+          )}
+          <Checkbox checked={writeSidecar} onChange={setWriteSidecar}>
+            Зберегти SHA-256 поруч (файл .sha256)
           </Checkbox>
         </div>
-      )}
+      </div>
 
       {task && (
         <div className="mt-4 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
@@ -119,8 +154,18 @@ export function BuildDialog() {
           </div>
           <ProgressBar value={task.progress} state={task.state} />
           <div className="selectable mt-1.5 text-[12px] text-zinc-500">
-            {task.state === "done" && task.result ? `Збережено ${task.result.path} (${bytes(task.result.size)})` : task.error ? `${task.error.message}` : task.message}
+            {result ? `Збережено ${result.path} (${bytes(result.size)}, ${result.tool})` : task.error ? `${task.error.message}` : task.message}
           </div>
+          {result?.sha256 && (
+            <div className="mt-2 flex items-center gap-2 rounded-md bg-emerald-500/10 px-2 py-1.5 text-[12px]">
+              <span className="font-semibold text-emerald-700 dark:text-emerald-400">SHA-256</span>
+              <code className="selectable min-w-0 flex-1 truncate font-mono text-[11.5px]" title={result.sha256}>
+                {result.sha256}
+              </code>
+              <CopyButton text={result.sha256} />
+            </div>
+          )}
+          {result?.sidecar && <div className="selectable mt-1 text-[11.5px] text-zinc-500">Хеш записано у {result.sidecar}</div>}
         </div>
       )}
 
@@ -155,7 +200,7 @@ export function BuildDialog() {
               <div className="mt-3">
                 <button className="flex items-center gap-1 text-[12px] font-medium text-zinc-600 dark:text-zinc-300" onClick={() => setShowOps(!showOps)}>
                   {showOps ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                  Операції xorriso ({plan.opsPreview.length}
+                  Операції редагування ({plan.opsPreview.length}
                   {plan.opsPreview.length >= 300 ? "+" : ""})
                 </button>
                 {showOps && (

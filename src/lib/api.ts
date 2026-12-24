@@ -10,6 +10,7 @@ export interface AppError {
 export interface AppInfo {
   version: string;
   platform: string;
+  arch: string;
   privileged: boolean;
   canElevate: boolean;
 }
@@ -77,6 +78,7 @@ export interface SessionInfo {
   iso: IsoInfo | null;
   warnings: string[];
   summary: ChangeSummary;
+  arches: string[];
 }
 
 export type NodeStatus = "original" | "added" | "modified" | "deleted";
@@ -116,16 +118,39 @@ export interface Check {
   hint?: string;
 }
 
+export type IsoFormat = "auto" | "iso" | "udf";
+
 export interface BuildOptions {
   output: string;
   volumeId: string;
   keepBoot: boolean;
+  format: IsoFormat;
+  writeSidecar: boolean;
+  efiNoPrompt: boolean;
+}
+
+export interface BootSpec {
+  layout: "windows" | "isolinux" | "grub" | "efiOnly" | "none";
+  bios: { image: string; loadSize: number; infoTable: boolean; catalog: string; hideCatalog: boolean } | null;
+  efi: string | null;
+}
+
+export interface BuildResult {
+  path: string;
+  size: number;
+  sha256: string;
+  sidecar: string | null;
+  format: "iso" | "udf";
+  tool: string;
 }
 
 export interface BuildPlan {
   output: string;
   volumeId: string;
   mode: "new" | "edit" | "repack";
+  format: "iso" | "udf";
+  tool: string;
+  boot: BootSpec;
   summary: ChangeSummary;
   estimatedSize: number;
   freeSpace: number | null;
@@ -258,6 +283,46 @@ export interface WritePlan {
   canProceed: boolean;
 }
 
+export interface WimImage {
+  index: number;
+  name: string;
+  description: string;
+  displayName: string;
+  editionId: string;
+  architecture: string;
+  languages: string;
+  version: string;
+  totalBytes: number;
+  fileCount: number;
+}
+
+export interface WimInfo {
+  path: string;
+  size: number;
+  compression: string;
+  solid: boolean;
+  bootIndex: number;
+  part: string;
+  images: WimImage[];
+}
+
+export type WimFormat = "esd" | "wimMax" | "wimFast" | "wimNone";
+
+export interface ComposeItem {
+  source: string;
+  index: number;
+  name: string;
+  description: string;
+  totalBytes: number;
+}
+
+export interface ComposeRequest {
+  items: ComposeItem[];
+  output: string;
+  format: WimFormat;
+  check: boolean;
+}
+
 // ---- Виклики ----
 
 export function errorOf(e: unknown): AppError {
@@ -285,6 +350,12 @@ export const api = {
   sessionDelete: (ids: number[]) => invoke<number>("session_delete", { ids }),
   sessionRestore: (ids: number[]) => invoke<number>("session_restore", { ids }),
   sessionSetLabel: (label: string) => invoke<void>("session_set_label", { label }),
+  sessionReplaceFile: (id: number, hostPath: string) => invoke<void>("session_replace_file", { id, hostPath }),
+  tempDir: () => invoke<string>("temp_dir"),
+
+  wimInfo: (path: string) => invoke<WimInfo>("wim_info", { path }),
+  wimCompose: (req: ComposeRequest) => invoke<number>("wim_compose", { req }),
+  wimDefaultNames: (items: [string, string][]) => invoke<string[]>("wim_default_names", { items }),
 
   buildPlan: (opts: BuildOptions) => invoke<BuildPlan>("build_plan", { opts }),
   buildStart: (opts: BuildOptions) => invoke<number>("build_start", { opts }),
@@ -304,4 +375,6 @@ export const api = {
 };
 
 export const IMAGE_EXTS = ["iso", "img", "udf", "zip", "7z", "wim", "dmg", "vhd", "vhdx", "bin", "nrg", "mdf", "tar", "xz", "gz"];
+export const WIM_EXTS = ["wim", "esd", "swm"];
+export const isWimName = (name: string) => WIM_EXTS.includes(name.split(".").pop()?.toLowerCase() ?? "");
 export const isImageName = (name: string) => IMAGE_EXTS.includes(name.split(".").pop()?.toLowerCase() ?? "");

@@ -2,11 +2,25 @@
 # Пакує вихідники, передає на сборочну ноду (з перевіркою SHA-256 архіву), збирає там
 # і забирає пакети назад з перевіркою SHA-256; копія — у ~/Downloads.
 # Використання: ci/remote_build.sh [check|release]
+#   LOCAL=1 ci/remote_build.sh …  — зібрати на цій машині (без ноди), з тими ж перевірками SHA-256.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode="${1:-release}"
+if [ "${LOCAL:-0}" = 1 ]; then
+  bash ci/build.sh "$mode"
+  [ "$mode" = "check" ] && exit 0
+  version="$(bash ci/version.sh)"
+  mkdir -p release
+  rm -f release/MegaISO-* release/SHA256SUMS
+  cp dist-release/* release/
+  (cd release && sha256sum -c SHA256SUMS)
+  for f in release/MegaISO-"$version"-*; do cp "$f" "$HOME/Downloads/"; done
+  (cd "$HOME/Downloads" && grep "MegaISO-$version-" "$OLDPWD/release/SHA256SUMS" | sha256sum -c)
+  ls -la release/MegaISO-"$version"-*
+  exit 0
+fi
 HOST="${BUILD_HOST:-relkin@192.168.177.98}"
-RDIR="${BUILD_DIR:-ci/isoforge}"
+RDIR="${BUILD_DIR:-ci/megaiso}"
 SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -i "$HOME/.ssh/id_rsa")
 ssh "${SSH_OPTS[@]}" "$HOST" true || { echo "сборочна нода недоступна — стоп" >&2; exit 2; }
 
@@ -23,11 +37,11 @@ ssh "${SSH_OPTS[@]}" "$HOST" "set -e; cd /tmp && sha256sum -c --quiet src.tgz.sh
 [ "$mode" = "check" ] && exit 0
 
 version="$(bash ci/version.sh)"
-rm -f release/IsoForge-* release/SHA256SUMS
+rm -f release/MegaISO-* release/SHA256SUMS
 scp -q "${SSH_OPTS[@]}" "$HOST:$RDIR/dist-release/*" release/
 (cd release && sha256sum -c SHA256SUMS)
-for f in release/IsoForge-"$version"-*; do
+for f in release/MegaISO-"$version"-*; do
   cp "$f" "$HOME/Downloads/"
 done
-(cd "$HOME/Downloads" && grep "IsoForge-$version-" "$OLDPWD/release/SHA256SUMS" | sha256sum -c)
-ls -la release/IsoForge-"$version"-*
+(cd "$HOME/Downloads" && grep "MegaISO-$version-" "$OLDPWD/release/SHA256SUMS" | sha256sum -c)
+ls -la release/MegaISO-"$version"-*

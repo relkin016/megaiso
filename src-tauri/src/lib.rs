@@ -1,4 +1,4 @@
-//! IsoForge — кросплатформний редактор ISO-образів.
+//! MegaISO — кросплатформний редактор ISO-образів.
 
 pub mod commands;
 pub mod domain;
@@ -10,6 +10,7 @@ pub mod proc;
 pub mod system;
 pub mod tasks;
 pub mod tools;
+pub mod wim;
 pub mod writer;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -38,6 +39,11 @@ pub fn run() {
             commands::session_set_label,
             commands::build_plan,
             commands::build_start,
+            commands::wim_info,
+            commands::wim_compose,
+            commands::wim_default_names,
+            commands::session_replace_file,
+            commands::temp_dir,
             commands::extract_start,
             commands::hash_start,
             commands::compare_start,
@@ -50,5 +56,5 @@ pub fn run() {
             commands::logs_get,
         ])
         .run(tauri::generate_context!())
-        .expect("помилка запуску IsoForge");
+        .expect("помилка запуску MegaISO");
 }

@@ -26,6 +26,8 @@ export type Dialog =
   | { kind: "compare"; a?: string; b?: string }
   | { kind: "write"; image?: string }
   | { kind: "tools" }
+  /** Редактор WIM/ESD. `replace` — після збірки замінити цей файл у відкритому образі. */
+  | { kind: "wim"; sources?: string[]; replace?: { nodeId: number; name: string } }
   | { kind: "about" }
   | {
       kind: "prompt";
@@ -109,7 +111,7 @@ let toastId = 1;
 
 function savedTheme(): "light" | "dark" {
   try {
-    const t = localStorage.getItem("isoforge.theme");
+    const t = localStorage.getItem("megaiso.theme");
     if (t === "light" || t === "dark") return t;
   } catch {
     /* ignore */
@@ -119,7 +121,7 @@ function savedTheme(): "light" | "dark" {
 
 function savedLayout(): "columns" | "rows" {
   try {
-    return localStorage.getItem("isoforge.layout") === "rows" ? "rows" : "columns";
+    return localStorage.getItem("megaiso.layout") === "rows" ? "rows" : "columns";
   } catch {
     return "columns";
   }
@@ -174,7 +176,7 @@ export const useStore = create<Store>((set, get) => ({
   setTheme: (t) => {
     document.documentElement.classList.toggle("dark", t === "dark");
     try {
-      localStorage.setItem("isoforge.theme", t);
+      localStorage.setItem("megaiso.theme", t);
     } catch {
       /* ignore */
     }
@@ -193,7 +195,7 @@ export const useStore = create<Store>((set, get) => ({
         history: pushHistory && prev && prev !== listing.path ? [...s.history, prev].slice(-50) : s.history,
       }));
       try {
-        localStorage.setItem("isoforge.lastDir", listing.path);
+        localStorage.setItem("megaiso.lastDir", listing.path);
       } catch {
         /* ignore */
       }

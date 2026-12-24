@@ -23,13 +23,19 @@ def sha256(p):
 
 def kind(name):
     if name.endswith(".AppImage"):
-        return "AppImage (будь-який Linux)"
+        return "AppImage x64 (будь-який Linux)"
+    if name.endswith("-arm64.deb"):
+        return "Debian / Ubuntu / Raspberry Pi OS ARM64 (.deb)"
     if name.endswith(".deb"):
-        return "Debian / Ubuntu / Mint (.deb)"
+        return "Debian / Ubuntu / Mint x64 (.deb)"
+    if name.endswith("-aarch64.rpm"):
+        return "Fedora / openSUSE ARM64 (.rpm)"
     if name.endswith(".rpm"):
-        return "Fedora / openSUSE (.rpm)"
+        return "Fedora / openSUSE x64 (.rpm)"
+    if name.endswith("-windows-arm64.zip"):
+        return "Windows 11 ARM64 (portable, zip)"
     if name.endswith(".zip"):
-        return "Windows 10/11 (portable, zip)"
+        return "Windows 10/11 x64 (portable, zip)"
     return name
 
 

@@ -1,5 +1,5 @@
 //! Привілейований помічник. Головний процес запускає той самий бінарник з прапорцем
-//! `--isoforge-helper <hex(JSON)>` через pkexec (Linux) або напряму, якщо вже має права.
+//! `--megaiso-helper <hex(JSON)>` через pkexec (Linux) або напряму, якщо вже має права.
 //! Протокол: помічник пише JSON-рядки у stdout; рядок «cancel» у stdin скасовує операцію.
 
 use crate::domain::plan::WriteRequest;
@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-pub const HELPER_FLAG: &str = "--isoforge-helper";
+pub const HELPER_FLAG: &str = "--megaiso-helper";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

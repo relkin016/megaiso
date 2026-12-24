@@ -589,6 +589,32 @@ impl Session {
         Ok(count)
     }
 
+    /// Замінює файл локальним файлом. Те саме ім'я — заміна вмісту; інше ім'я (install.wim → install.esd) —
+    /// старий елемент видаляється, а новий додається в той самий каталог.
+    pub fn replace_with_host(&mut self, id: NodeId, host: &Path) -> Result<(), String> {
+        let n = self.get(id)?.clone();
+        if n.is_dir {
+            return Err("Замінити можна лише файл".into());
+        }
+        if self.is_deleted(id) {
+            return Err("Елемент позначено на видалення".into());
+        }
+        let meta = std::fs::metadata(host).map_err(|e| format!("{}: {e}", host.display()))?;
+        if !meta.is_file() {
+            return Err(format!("{} не є файлом", host.display()));
+        }
+        let new_name = host.file_name().map(|x| x.to_string_lossy().into_owned()).ok_or("некоректне ім'я файлу")?;
+        let parent = n.parent.unwrap_or(ROOT);
+        let mut warnings = Vec::new();
+        if new_name != n.name {
+            if self.child_by_name(parent, &new_name, false).is_some() {
+                return Err(format!("«{new_name}» вже існує в цьому каталозі"));
+            }
+            self.delete(&[id])?;
+        }
+        self.add_host(parent, host, 0, &mut warnings)
+    }
+
     pub fn restore(&mut self, ids: &[NodeId]) -> Result<usize, String> {
         let mut count = 0;
         for &id in ids {
@@ -707,7 +733,7 @@ impl Session {
     }
 
     fn tmp_name(id: NodeId) -> String {
-        format!(".isoforge-mv-{id}")
+        format!(".megaiso-mv-{id}")
     }
 
     /// Перетворює зміни сесії на впорядкований список операцій xorriso.
@@ -943,7 +969,7 @@ mod tests {
         s.rename(a, "b").unwrap();
         let ops = s.edit_ops();
         // Спочатку обидва йдуть у тимчасові імена, потім — у кінцеві.
-        let firsts: Vec<_> = ops.iter().take(2).map(|o| matches!(o, XOp::Mv(_, t) if t.contains(".isoforge-mv-"))).collect();
+        let firsts: Vec<_> = ops.iter().take(2).map(|o| matches!(o, XOp::Mv(_, t) if t.contains(".megaiso-mv-"))).collect();
         assert_eq!(firsts, vec![true, true]);
         assert!(ops.contains(&XOp::Mv(format!("/{}", Session::tmp_name(a)), "/b".into())));
         assert!(ops.contains(&XOp::Mv(format!("/{}", Session::tmp_name(b)), "/a".into())));
@@ -1030,6 +1056,34 @@ mod tests {
         // Відновлення конфліктує з доданим файлом.
         let old = s.nodes.values().find(|n| n.deleted).unwrap().id;
         assert!(s.restore(&[old]).is_err());
+    }
+
+    #[test]
+    fn replace_with_other_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let esd = dir.path().join("install.esd");
+        std::fs::write(&esd, b"esd").unwrap();
+        let mut s = Session::from_base(
+            "V",
+            &[
+                BaseEntry { path: "/sources".into(), is_dir: true, size: 0, mtime: None },
+                BaseEntry { path: "/sources/install.wim".into(), is_dir: false, size: 10, mtime: None },
+            ],
+        );
+        let wim = id_of(&s, "/sources/install.wim");
+        s.replace_with_host(wim, &esd).unwrap();
+        let live = s.live_paths();
+        assert!(!live.contains_key("/sources/install.wim"));
+        assert_eq!(live.get("/sources/install.esd"), Some(&(false, 3)));
+        let ops = s.edit_ops();
+        assert_eq!(ops[0], XOp::Rm("/sources/install.wim".into()));
+        assert_eq!(ops.last(), Some(&XOp::Map(esd.clone(), "/sources/install.esd".into())));
+        // Те саме ім'я — заміна вмісту.
+        let wim2 = dir.path().join("install.wim");
+        std::fs::write(&wim2, b"wim!").unwrap();
+        s.restore(&[wim]).unwrap();
+        s.replace_with_host(wim, &wim2).unwrap();
+        assert_eq!(s.summary().replaced, 1);
     }
 
     #[test]

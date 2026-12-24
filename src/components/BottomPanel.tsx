@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { api } from "../lib/api";
 import { time } from "../lib/format";
 import { useStore } from "../store";
-import { IconButton, ProgressBar } from "./ui";
+import { CopyButton, IconButton, ProgressBar } from "./ui";
 
 const STATE_LABEL = {
   queued: "у черзі",
@@ -104,8 +104,13 @@ export function BottomPanel() {
                     <ProgressBar value={t.state === "running" || t.state === "queued" ? t.progress : 1} state={t.state} />
                   </div>
                   <div className="selectable min-w-0 flex-1 truncate text-[12px] text-zinc-500" title={t.error ? `${t.error.message}${t.error.hint ? `\n${t.error.hint}` : ""}` : t.message}>
-                    {t.error ? `${t.error.message}${t.error.hint ? ` — ${t.error.hint}` : ""}` : t.message}
+                    {t.error
+                      ? `${t.error.message}${t.error.hint ? ` — ${t.error.hint}` : ""}`
+                      : t.state === "done" && t.kind === "build" && t.result?.sha256
+                        ? `SHA-256: ${t.result.sha256}`
+                        : t.message}
                   </div>
+                  {t.state === "done" && t.kind === "build" && t.result?.sha256 && <CopyButton text={t.result.sha256} />}
                   {(t.state === "running" || t.state === "queued") && (
                     <IconButton title="Скасувати" onClick={() => void api.taskCancel(t.id)}>
                       <CircleStop className="h-4 w-4 text-red-500" />

@@ -10,6 +10,6 @@ if len(text) > 2000:
 req = urllib.request.Request(
     os.environ["DISCORD_WEBHOOK"],
     data=json.dumps({"content": text}).encode(),
-    headers={"Content-Type": "application/json", "User-Agent": "isoforge-ci"},
+    headers={"Content-Type": "application/json", "User-Agent": "megaiso-ci"},
 )
 urllib.request.urlopen(req, timeout=30).read()

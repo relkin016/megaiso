@@ -78,7 +78,7 @@ export function ToolsDialog() {
   return (
     <Modal title="Зовнішні утиліти" icon={<Wrench className="h-5 w-5" />} onClose={() => set({ dialog: null })} width="max-w-2xl" footer={<Button onClick={() => set({ dialog: null })}>Закрити</Button>}>
       <p className="mb-3 text-[12.5px] text-zinc-500">
-        IsoForge не імітує операції: якщо потрібної утиліти немає, відповідна дія повідомить про це з підказкою, як її встановити.
+        MegaISO не імітує операції: якщо потрібної утиліти немає, відповідна дія повідомить про це з підказкою, як її встановити.
       </p>
       <div className="space-y-2">
         {tools?.map((t) => (
@@ -114,11 +114,11 @@ export function AboutDialog() {
   const set = useStore((s) => s.set);
   const info = useStore((s) => s.info);
   return (
-    <Modal title="Про IsoForge" icon={<Info className="h-5 w-5" />} onClose={() => set({ dialog: null })} width="max-w-md" footer={<Button onClick={() => set({ dialog: null })}>Закрити</Button>}>
+    <Modal title="Про MegaISO" icon={<Info className="h-5 w-5" />} onClose={() => set({ dialog: null })} width="max-w-md" footer={<Button onClick={() => set({ dialog: null })}>Закрити</Button>}>
       <div className="flex items-center gap-4">
         <img src="/app-icon.svg" alt="" className="h-16 w-16" />
         <div>
-          <div className="text-[16px] font-semibold">IsoForge {info?.version}</div>
+          <div className="text-[16px] font-semibold">MegaISO {info?.version}</div>
           <div className="text-[12.5px] text-zinc-500">Редактор ISO-образів, хеші, порівняння та безпечний запис на USB і розділи.</div>
           <div className="mt-1 text-[12px] text-zinc-400">
             Tauri 2 · Rust · React · {info?.platform}

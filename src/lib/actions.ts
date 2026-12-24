@@ -1,6 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useStore } from "../store";
-import { api, isImageName } from "./api";
+import { api, isImageName, type NodeView, type TaskInfo } from "./api";
 import { baseName } from "./format";
 
 const S = () => useStore.getState();
@@ -158,4 +158,43 @@ export function actionWrite() {
   const s = S();
   const sel = s.fsSelected.find((p) => isImageName(baseName(p)));
   s.set({ dialog: { kind: "write", image: sel ?? s.session?.basePath ?? undefined } });
+}
+
+/** Чекає завершення фонової задачі (за подіями task-update у сховищі). */
+export function waitTask(id: number): Promise<TaskInfo> {
+  return new Promise((resolve) => {
+    const check = (t?: TaskInfo) => t && (t.state === "done" || t.state === "failed" || t.state === "cancelled");
+    const now = S().tasks[id];
+    if (check(now)) return resolve(now);
+    const unsub = useStore.subscribe((st) => {
+      const t = st.tasks[id];
+      if (check(t)) {
+        unsub();
+        resolve(t);
+      }
+    });
+  });
+}
+
+/** WIM/ESD з образу: витягуємо у тимчасовий каталог і відкриваємо редактор із заміною в образі. */
+export async function actionWimFromImage(node: NodeView) {
+  const s = S();
+  try {
+    const dir = await api.tempDir();
+    const id = await api.extractStart([node.id], dir);
+    s.set({ bottomOpen: true, bottomTab: "tasks" });
+    s.toast("info", `Витягування ${node.name} для редагування…`);
+    const t = await waitTask(id);
+    if (t.state !== "done") return;
+    const path: string | undefined = t.result?.items?.[0];
+    if (path) S().set({ dialog: { kind: "wim", sources: [path], replace: { nodeId: node.id, name: node.name } } });
+  } catch (e) {
+    s.fail(e);
+  }
+}
+
+export function actionWim() {
+  const s = S();
+  const wims = s.fsSelected.filter((p) => /\.(wim|esd|swm)$/i.test(p));
+  s.set({ dialog: { kind: "wim", sources: wims } });
 }

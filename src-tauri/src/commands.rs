@@ -1,10 +1,11 @@
 //! Tauri-команди: тонкий шар між frontend та доменною логікою.
 
+use crate::domain::bootspec;
 use crate::domain::devices::{self, BlockDevice};
 use crate::domain::guard::{self, Assessment};
 use crate::domain::hashing::Algos;
 use crate::domain::iso9660::IsoInfo;
-use crate::domain::plan::{self, BuildFacts, BuildOptions, BuildPlan, WritePlan, WriteRequest};
+use crate::domain::plan::{self, BuildFacts, BuildOptions, BuildPlan, IsoFormat, WritePlan, WriteRequest};
 use crate::domain::session::{BaseEntry, ChangeSummary, DirTreeNode, NodeId, NodeView, Session};
 use crate::error::{lock, AppError, AppResult};
 use crate::helper::{self, HelperJob};
@@ -13,6 +14,7 @@ use crate::jobs::{self, BuildJob, ExtractItem};
 use crate::system::{self, DirListing, Place};
 use crate::tasks::{LogLine, TaskInfo, TaskManager};
 use crate::tools::{self, Tool, ToolStatus};
+use crate::wim::{self, ComposeRequest, WimInfo};
 use crate::writer;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -49,6 +51,7 @@ fn with_session<T>(state: &AppState, f: impl FnOnce(&mut SessionState) -> AppRes
 pub struct AppInfo {
     version: String,
     platform: String,
+    arch: String,
     privileged: bool,
     can_elevate: bool,
 }
@@ -58,6 +61,7 @@ pub fn app_info() -> AppInfo {
     AppInfo {
         version: writer::APP_VERSION.into(),
         platform: std::env::consts::OS.into(),
+        arch: std::env::consts::ARCH.into(),
         privileged: tools::is_privileged(),
         can_elevate: tools::can_elevate(),
     }
@@ -100,6 +104,8 @@ pub struct SessionInfo {
     iso: Option<IsoInfo>,
     warnings: Vec<String>,
     summary: ChangeSummary,
+    /// Архітектури, під які образ завантажується (за EFI-завантажувачами): x64, ARM64…
+    arches: Vec<String>,
 }
 
 fn info_of(s: &SessionState) -> SessionInfo {
@@ -110,11 +116,13 @@ fn info_of(s: &SessionState) -> SessionInfo {
         kind: match s.base.as_ref().map(|b| &b.kind) {
             None => "new".into(),
             Some(ImageKind::Iso9660) => "iso9660".into(),
+            Some(ImageKind::Udf(r)) => format!("udf:{r}"),
             Some(ImageKind::SevenZip(f)) => format!("7z:{f}"),
         },
         iso: s.base.as_ref().and_then(|b| b.iso.clone()),
         warnings: s.base.as_ref().map(|b| b.warnings.clone()).unwrap_or_default(),
         summary: s.session.summary(),
+        arches: s.base.as_ref().map(|b| crate::domain::grub::arches(&b.paths())).unwrap_or_default(),
     }
 }
 
@@ -239,22 +247,64 @@ pub fn session_set_label(state: State<'_, AppState>, label: String) -> AppResult
 
 // ============================ Збірка ============================
 
-fn compute_build_plan(s: &SessionState, opts: &BuildOptions) -> (BuildPlan, Vec<crate::domain::session::XOp>) {
+/// Завантаження за каталогом El Torito вихідного образу.
+pub fn catalog_boot(b: &OpenedImage, live: &[String]) -> bootspec::BootSpec {
+    let files: Vec<bootspec::CatalogFile> = b
+        .boot_files()
+        .into_iter()
+        .map(|f| bootspec::CatalogFile {
+            platform: f.entry.platform,
+            media: f.entry.media,
+            sectors: f.entry.sectors,
+            path: f.path,
+            info_table: f.info_table,
+            hidden: f.hidden.map(|x| (x.pos, x.len)),
+        })
+        .collect();
+    bootspec::from_catalog(&files, b.boot_catalog_path().as_deref(), live)
+}
+
+struct PreparedBuild {
+    plan: BuildPlan,
+    ops: Vec<crate::domain::session::XOp>,
+    format: IsoFormat,
+    boot: bootspec::BootSpec,
+}
+
+fn compute_build_plan(s: &SessionState, opts: &BuildOptions) -> PreparedBuild {
     let ops = s.session.edit_ops();
     let out = PathBuf::from(&opts.output);
     let out_dir = out.parent().map(Path::to_path_buf).unwrap_or_default();
     let base = s.base.as_ref();
+    let live: Vec<String> = s.session.live_paths().into_keys().collect();
+    let base_has_udf = base.is_some_and(|b| b.is_udf());
+    let format = plan::resolve_format(
+        opts.format,
+        base_has_udf,
+        base.is_some(),
+        bootspec::looks_like_windows(&live),
+        s.session.largest_file(),
+    );
+    let boot = bootspec::choose(bootspec::detect(&live, opts.efi_no_prompt), base.map(|b| catalog_boot(b, &live)));
+    let tool = match format {
+        IsoFormat::Udf => jobs::detect_udf_tool().map(|(t, _)| t.name().to_string()),
+        _ => tools::require(Tool::Xorriso).map(|_| "xorriso".to_string()),
+    }
+    .map_err(|e| (e.message, e.hint.unwrap_or_default()));
     let facts = BuildFacts {
         has_base: base.is_some(),
         base_path: base.map(|b| b.path.display().to_string()),
         base_is_iso: base.is_some_and(|b| b.xorriso_indev_ok()),
         base_has_boot: base.and_then(|b| b.iso.as_ref()).is_some_and(|i| i.has_el_torito),
-        base_has_udf: base.and_then(|b| b.iso.as_ref()).is_some_and(|i| i.has_udf),
+        base_has_udf,
         base_content_size: base.map(|b| b.content_size()).unwrap_or(0),
         summary: s.session.summary(),
         largest_file: s.session.largest_file(),
         missing_sources: s.session.missing_sources(),
-        xorriso: tools::require(Tool::Xorriso).map(|_| ()).map_err(|e| (e.message, e.hint.unwrap_or_default())),
+        format,
+        tool,
+        boot: boot.clone(),
+        non_bmp_names: live.iter().filter(|p| jobs::has_non_bmp(p.rsplit('/').next().unwrap_or(""))).count(),
         output_exists: out.exists(),
         output_dir_exists: out_dir.is_dir(),
         output_dir_writable: out_dir.is_dir() && system::dir_writable(&out_dir),
@@ -262,27 +312,63 @@ fn compute_build_plan(s: &SessionState, opts: &BuildOptions) -> (BuildPlan, Vec<
         op_count: ops.len(),
     };
     let preview: Vec<String> = ops.iter().take(300).map(|o| o.describe()).collect();
-    (plan::plan_build(opts, &facts, preview), ops)
+    PreparedBuild { plan: plan::plan_build(opts, &facts, preview), ops, format, boot }
 }
 
 #[tauri::command]
 pub fn build_plan(state: State<'_, AppState>, opts: BuildOptions) -> AppResult<BuildPlan> {
-    with_session(&state, |s| Ok(compute_build_plan(s, &opts).0))
+    with_session(&state, |s| Ok(compute_build_plan(s, &opts).plan))
 }
 
 #[tauri::command]
 pub fn build_start(state: State<'_, AppState>, app: AppHandle, opts: BuildOptions) -> AppResult<u64> {
-    let (plan, ops, base) = with_session(&state, |s| {
+    let (prep, base) = with_session(&state, |s| {
         s.session.volume_id = opts.volume_id.clone();
-        let (p, ops) = compute_build_plan(s, &opts);
-        Ok((p, ops, s.base.clone()))
+        Ok((compute_build_plan(s, &opts), s.base.clone()))
     })?;
-    if !plan.can_proceed {
+    if !prep.plan.can_proceed {
         return Err(AppError::new("Збірку заблоковано перевірками — відкрийте попередній перегляд"));
     }
     let name = Path::new(&opts.output).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let job = BuildJob { opts, base, ops, estimated: plan.estimated_size };
+    let job = BuildJob { opts, base, ops: prep.ops, estimated: prep.plan.estimated_size, format: prep.format, boot: prep.boot };
     Ok(state.tasks.spawn(&app, "build", format!("Збірка {name}"), true, move |ctx| jobs::run_build(ctx, job)))
+}
+
+// ============================ WIM / ESD ============================
+
+#[tauri::command]
+pub async fn wim_info(path: String) -> AppResult<WimInfo> {
+    tauri::async_runtime::spawn_blocking(move || wim::info(Path::new(&path)))
+        .await
+        .map_err(|e| AppError::new(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn wim_compose(state: State<'_, AppState>, app: AppHandle, req: ComposeRequest) -> AppResult<u64> {
+    wim::validate(&req).map_err(AppError::new)?;
+    tools::require(Tool::Wimlib)?;
+    let name = Path::new(&req.output).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(state.tasks.spawn(&app, "wim", format!("WIM/ESD → {name}"), true, move |ctx| wim::run_compose(ctx, req)))
+}
+
+#[tauri::command]
+pub fn wim_default_names(items: Vec<(String, String)>) -> Vec<String> {
+    wim::default_names(&items)
+}
+
+/// Замінює файл образу (наприклад, sources/install.wim) локальним файлом, можливо з іншим іменем
+/// (install.wim → install.esd): старий елемент позначається видаленим, новий додається поруч.
+#[tauri::command]
+pub fn session_replace_file(state: State<'_, AppState>, id: NodeId, host_path: String) -> AppResult<()> {
+    with_session(&state, |s| s.session.replace_with_host(id, Path::new(&host_path)).map_err(AppError::new))
+}
+
+/// Шлях у системному тимчасовому каталозі для проміжних файлів (розпакований WIM тощо).
+#[tauri::command]
+pub fn temp_dir() -> AppResult<String> {
+    let d = std::env::temp_dir().join(format!("megaiso-{}", std::process::id()));
+    std::fs::create_dir_all(&d)?;
+    Ok(d.display().to_string())
 }
 
 // ============================ Розпакування ============================

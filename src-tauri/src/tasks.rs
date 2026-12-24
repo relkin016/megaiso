@@ -110,6 +110,64 @@ impl TaskCtx {
     }
 }
 
+/// Контекст фонової задачі, від якого залежать задачі (збірка, WIM, хеші…): прогрес, лог, скасування.
+/// Окремий трейт дозволяє запускати ті самі задачі без Tauri — у тестах і CLI.
+pub trait JobCtx: Sync {
+    fn id(&self) -> u64;
+    fn cancel_flag(&self) -> &AtomicBool;
+    fn progress(&self, fraction: Option<f64>, message: String);
+    fn log(&self, level: &str, message: String);
+    fn cancelled(&self) -> bool {
+        self.cancel_flag().load(Ordering::Relaxed)
+    }
+    fn check_cancel(&self) -> AppResult<()> {
+        if self.cancelled() {
+            Err(AppError::cancelled())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl JobCtx for TaskCtx {
+    fn id(&self) -> u64 {
+        self.id
+    }
+    fn cancel_flag(&self) -> &AtomicBool {
+        &self.cancel
+    }
+    fn progress(&self, fraction: Option<f64>, message: String) {
+        TaskCtx::progress(self, fraction, message)
+    }
+    fn log(&self, level: &str, message: String) {
+        TaskCtx::log(self, level, message)
+    }
+}
+
+/// Простий контекст без UI: збирає лог у пам'ять (тести, консольний режим).
+#[derive(Default)]
+pub struct PlainCtx {
+    pub cancel: AtomicBool,
+    pub lines: Mutex<Vec<(String, String)>>,
+    pub echo: bool,
+}
+
+impl JobCtx for PlainCtx {
+    fn id(&self) -> u64 {
+        0
+    }
+    fn cancel_flag(&self) -> &AtomicBool {
+        &self.cancel
+    }
+    fn progress(&self, _fraction: Option<f64>, _message: String) {}
+    fn log(&self, level: &str, message: String) {
+        if self.echo {
+            eprintln!("[{level}] {message}");
+        }
+        lock(&self.lines).push((level.to_string(), message));
+    }
+}
+
 impl TaskManager {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {

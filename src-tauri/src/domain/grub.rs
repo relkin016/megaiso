@@ -29,8 +29,47 @@ pub struct BootDetect {
     pub kernel: Option<String>,
     pub initrds: Vec<String>,
     pub efi_loader: Option<String>,
+    /// Усі EFI-завантажувачі за архітектурою GRUB (`$grub_cpu`): x86_64, i386, arm64, riscv64…
+    pub efi_loaders: Vec<(String, String)>,
     /// Базовий каталог archiso (зазвичай "arch").
     pub arch_base: Option<String>,
+}
+
+/// Стандартні імена EFI-завантажувачів знімних носіїв (UEFI spec 3.5.1.1) → значення `$grub_cpu`.
+const EFI_LOADERS: &[(&str, &str)] = &[
+    ("x86_64", "/EFI/BOOT/BOOTX64.EFI"),
+    ("arm64", "/EFI/BOOT/BOOTAA64.EFI"),
+    ("i386", "/EFI/BOOT/BOOTIA32.EFI"),
+    ("riscv64", "/EFI/BOOT/BOOTRISCV64.EFI"),
+    ("arm", "/EFI/BOOT/BOOTARM.EFI"),
+    ("loongarch64", "/EFI/BOOT/BOOTLOONGARCH64.EFI"),
+];
+
+/// Людська назва архітектури для `$grub_cpu`.
+pub fn arch_title(cpu: &str) -> &'static str {
+    match cpu {
+        "x86_64" => "x64",
+        "arm64" => "ARM64",
+        "i386" => "x86 (32-біт)",
+        "riscv64" => "RISC-V 64",
+        "arm" => "ARM (32-біт)",
+        "loongarch64" => "LoongArch64",
+        _ => "?",
+    }
+}
+
+/// Архітектури, для яких образ має EFI-завантажувач або інсталятор Windows.
+pub fn arches(paths: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = EFI_LOADERS
+        .iter()
+        .filter(|(_, p)| find_ci(paths, p).is_some())
+        .map(|(cpu, _)| arch_title(cpu).to_string())
+        .collect();
+    // Інсталятор Windows x86 (32-біт) не має BOOTIA32.EFI, але має BIOS-завантажувач і sources/.
+    if v.is_empty() && find_ci(paths, "/bootmgr").is_some() && find_ci(paths, "/sources/boot.wim").is_some() {
+        v.push("x86 / BIOS".into());
+    }
+    v
 }
 
 fn find_ci<'a>(paths: &'a [String], wanted: &str) -> Option<&'a String> {
@@ -52,10 +91,15 @@ fn first_with_prefix<'a>(paths: &'a [String], dir: &str, prefixes: &[&str]) -> O
 
 /// Аналізує список шляхів образу (абсолютні, як у сесії) та мітку тому.
 pub fn detect(paths: &[String], volume_id: &str) -> BootDetect {
-    let efi = ["/EFI/BOOT/BOOTX64.EFI", "/efi/boot/bootx64.efi"]
-        .iter()
-        .find_map(|w| find_ci(paths, w))
-        .cloned();
+    let efi_loaders: Vec<(String, String)> =
+        EFI_LOADERS.iter().filter_map(|(cpu, w)| find_ci(paths, w).map(|p| (cpu.to_string(), p.clone()))).collect();
+    // Для сумісності: «основний» завантажувач — під архітектуру цього комп'ютера, інакше перший знайдений.
+    let host_cpu = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86" => "i386",
+        a => a,
+    };
+    let efi = efi_loaders.iter().find(|(c, _)| c == host_cpu).or(efi_loaders.first()).map(|(_, p)| p.clone());
     let title_base = if volume_id.trim().is_empty() { "ISO".to_string() } else { volume_id.trim().to_string() };
     let mk = |family, kernel: Option<&String>, initrds: Vec<&String>, arch_base: Option<String>| BootDetect {
         family,
@@ -63,6 +107,7 @@ pub fn detect(paths: &[String], volume_id: &str) -> BootDetect {
         kernel: kernel.cloned(),
         initrds: initrds.into_iter().cloned().collect(),
         efi_loader: efi.clone(),
+        efi_loaders: efi_loaders.clone(),
         arch_base,
     };
 
@@ -78,13 +123,14 @@ pub fn detect(paths: &[String], volume_id: &str) -> BootDetect {
             return mk(Family::DebianLive, Some(k), vec![i], None);
         }
     }
-    // archiso: /<base>/boot/x86_64/vmlinuz-*
+    // archiso: /<base>/boot/{x86_64,aarch64}/vmlinuz-*
     for p in paths {
         let l = p.to_lowercase();
         let parts: Vec<&str> = l.trim_start_matches('/').split('/').collect();
-        if parts.len() == 4 && parts[1] == "boot" && parts[2] == "x86_64" && parts[3].starts_with("vmlinuz") {
+        if parts.len() == 4 && parts[1] == "boot" && matches!(parts[2], "x86_64" | "aarch64") && parts[3].starts_with("vmlinuz") {
             let base_orig = p.trim_start_matches('/').split('/').next().unwrap_or("arch").to_string();
-            let dir = format!("/{base_orig}/boot/x86_64");
+            let arch_dir = p.trim_start_matches('/').split('/').nth(2).unwrap_or("x86_64").to_string();
+            let dir = format!("/{base_orig}/boot/{arch_dir}");
             let suffix = parts[3].trim_start_matches("vmlinuz");
             let wanted = format!("initramfs{suffix}.img");
             let init = paths.iter().find(|q| q.to_lowercase() == format!("{}/{wanted}", dir.to_lowercase()));
@@ -159,7 +205,7 @@ fn esc_title(s: &str) -> String {
 /// Генерує фрагмент для /etc/grub.d/40_custom.
 pub fn generate(d: &BootDetect, t: &GrubTarget, app_version: &str) -> String {
     let mut o = String::new();
-    o.push_str(&format!("# Згенеровано IsoForge {app_version} для «{}» на розділі {}\n", d.title, t.part_name));
+    o.push_str(&format!("# Згенеровано MegaISO {app_version} для «{}» на розділі {}\n", d.title, t.part_name));
     o.push_str("# Додайте цей фрагмент у /etc/grub.d/40_custom і виконайте:\n");
     o.push_str("#   sudo update-grub   (Debian/Ubuntu)  або  sudo grub-mkconfig -o /boot/grub/grub.cfg\n");
     o.push_str("# Для Fedora: sudo grub2-mkconfig -o /boot/grub2/grub.cfg\n\n");
@@ -185,7 +231,7 @@ pub fn generate(d: &BootDetect, t: &GrubTarget, app_version: &str) -> String {
             },
             _ => String::new(),
         };
-        header(&mut o, &format!("{} (IsoForge, {})", d.title, t.part_name));
+        header(&mut o, &format!("{} (MegaISO, {})", d.title, t.part_name));
         o.push_str(&format!("    linux {k} {params}\n"));
         o.push_str(&format!("    initrd {}\n", d.initrds.join(" ")));
         o.push_str("}\n\n");
@@ -203,7 +249,7 @@ pub fn generate(d: &BootDetect, t: &GrubTarget, app_version: &str) -> String {
             Family::FedoraLive => format!("iso-scan/filename=${{isofile}} root=live:CDLABEL={} rd.live.image quiet", t.iso_volume_id),
             _ => String::new(),
         };
-        o.push_str(&format!("menuentry \"{} (IsoForge, ISO loopback)\" {{\n", esc_title(&d.title)));
+        o.push_str(&format!("menuentry \"{} (MegaISO, ISO loopback)\" {{\n", esc_title(&d.title)));
         o.push_str("    insmod part_gpt\n    insmod part_msdos\n");
         o.push_str(&format!("    insmod {}\n    insmod loopback\n    insmod iso9660\n", insmod_for(&t.fs)));
         o.push_str(&search_line(t));
@@ -218,15 +264,24 @@ pub fn generate(d: &BootDetect, t: &GrubTarget, app_version: &str) -> String {
 
     // 3. UEFI chainload (Windows, невідомі дистрибутиви, запасний варіант).
     if let Some(efi) = &d.efi_loader {
-        header(&mut o, &format!("{} (IsoForge, UEFI chainload, {})", d.title, t.part_name));
-        o.push_str(&format!("    chainloader {efi}\n"));
+        header(&mut o, &format!("{} (MegaISO, UEFI chainload, {})", d.title, t.part_name));
+        if d.efi_loaders.len() > 1 {
+            // Мультиархітектурний носій: завантажувач обирається під процесор, на якому працює GRUB.
+            for (i, (cpu, path)) in d.efi_loaders.iter().enumerate() {
+                let kw = if i == 0 { "if" } else { "elif" };
+                o.push_str(&format!("    {kw} [ \"${{grub_cpu}}\" = \"{cpu}\" ]; then\n        chainloader {path}\n"));
+            }
+            o.push_str(&format!("    else\n        chainloader {efi}\n    fi\n"));
+        } else {
+            o.push_str(&format!("    chainloader {efi}\n"));
+        }
         o.push_str("}\n\n");
     }
 
     if d.kernel.is_none() && d.efi_loader.is_none() {
         o.push_str("# Не вдалося визначити ядро або EFI-завантажувач у цьому образі.\n");
         o.push_str("# Шаблон для ручного заповнення:\n");
-        header(&mut o, &format!("{} (IsoForge, вручну)", d.title));
+        header(&mut o, &format!("{} (MegaISO, вручну)", d.title));
         o.push_str("    # linux /шлях/до/vmlinuz параметри\n    # initrd /шлях/до/initrd\n}\n");
     } else if d.family == Family::Windows {
         o.push_str("# Інсталятор Windows завантажується лише в режимі UEFI через chainloader.\n");
@@ -248,7 +303,7 @@ pub fn fs_label(volume_id: &str, fs: &str) -> String {
         .collect();
     s = s.trim().to_string();
     if s.is_empty() {
-        s = "ISOFORGE".into();
+        s = "MEGAISO".into();
     }
     s.chars().take(max).collect::<String>().trim_end().to_string()
 }
@@ -328,6 +383,25 @@ mod tests {
     }
 
     #[test]
+    fn multi_arch_efi_and_arm_archiso() {
+        let paths = p(&["/EFI/BOOT/BOOTX64.EFI", "/EFI/BOOT/BOOTAA64.EFI", "/readme"]);
+        let d = detect(&paths, "MULTI");
+        assert_eq!(d.family, Family::GenericEfi);
+        assert_eq!(d.efi_loaders.len(), 2);
+        assert_eq!(arches(&paths), vec!["x64", "ARM64"]);
+        let cfg = generate(&d, &target(None), "0.2.0");
+        assert!(cfg.contains("if [ \"${grub_cpu}\" = \"x86_64\" ]; then\n        chainloader /EFI/BOOT/BOOTX64.EFI"));
+        assert!(cfg.contains("elif [ \"${grub_cpu}\" = \"arm64\" ]; then\n        chainloader /EFI/BOOT/BOOTAA64.EFI"));
+        assert!(cfg.contains("    fi\n}"));
+
+        let arm = detect(&p(&["/arch/boot/aarch64/Image", "/arch/boot/aarch64/vmlinuz-linux", "/arch/boot/aarch64/initramfs-linux.img"]), "ALARM");
+        assert_eq!(arm.family, Family::Archiso);
+        assert_eq!(arm.initrds, vec!["/arch/boot/aarch64/initramfs-linux.img"]);
+        let win32 = p(&["/bootmgr", "/sources/boot.wim"]);
+        assert_eq!(arches(&win32), vec!["x86 / BIOS"]);
+    }
+
+    #[test]
     fn unknown_gives_template() {
         let d = detect(&p(&["/readme.txt"]), "");
         assert_eq!(d.family, Family::Unknown);
@@ -338,6 +412,6 @@ mod tests {
     fn labels_respect_fs_limits() {
         assert_eq!(fs_label("Ubuntu 24.04 LTS amd64", "fat32"), "UBUNTU 2404");
         assert_eq!(fs_label("Ubuntu 24.04 LTS amd64", "exfat"), "Ubuntu 2404 LTS");
-        assert_eq!(fs_label("!!!", "ntfs"), "ISOFORGE");
+        assert_eq!(fs_label("!!!", "ntfs"), "MEGAISO");
     }
 }

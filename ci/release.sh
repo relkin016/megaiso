@@ -11,10 +11,10 @@ notes="${1:-}"
 PY="${MEGA_PY:-$HOME/.venvs/wallet-mega/bin/python}"
 version="$(bash ci/version.sh)"
 
-[ -f release/SHA256SUMS ] && grep -q "IsoForge-$version-" release/SHA256SUMS || ci/remote_build.sh release
-mapfile -t files < <(ls release/IsoForge-"$version"-* 2>/dev/null)
+[ -f release/SHA256SUMS ] && grep -q "MegaISO-$version-" release/SHA256SUMS || ci/remote_build.sh release
+mapfile -t files < <(ls release/MegaISO-"$version"-* 2>/dev/null)
 [ ${#files[@]} -gt 0 ] || { echo "немає пакетів для $version" >&2; exit 1; }
-(cd release && grep "IsoForge-$version-" SHA256SUMS | sha256sum -c --quiet)
+(cd release && grep "MegaISO-$version-" SHA256SUMS | sha256sum -c --quiet)
 
 if [ -f .mega ]; then
   MEGA_LOGIN="${MEGA_LOGIN:-$(sed -nE 's/^mega login:\s*(\S+).*$/\1/p' .mega | head -1)}"
@@ -38,7 +38,7 @@ fi
 
 webhook="${DISCORD_WEBHOOK:-$(cat CLAUDE.md claude.md 2>/dev/null | grep -oE 'https://discord.com/api/webhooks/[^ ]+' | head -1 || true)}"
 notify() {
-  echo "💿 **IsoForge $version** зібрано"
+  echo "💿 **MegaISO $version** зібрано"
   [ -n "$notes" ] && echo "$notes"
   python3 -I - "site/release.json" <<'PY'
 import json, sys

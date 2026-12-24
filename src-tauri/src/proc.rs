@@ -12,6 +12,13 @@ use std::time::Duration;
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(program);
+    // Імена файлів передаються як UTF-8 незалежно від локалі сесії (інакше xorriso/7z/genisoimage
+    // у локалі C перетворюють кирилицю та інші не-ASCII символи на «?» або _).
+    #[cfg(unix)]
+    {
+        c.env("LC_ALL", "C.UTF-8");
+        c.env("LANG", "C.UTF-8");
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

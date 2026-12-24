@@ -7,6 +7,7 @@ import {
   FolderPlus,
   GitCompareArrows,
   Hammer,
+  Layers,
   Moon,
   PackageOpen,
   Rows2,
@@ -26,6 +27,7 @@ import {
   actionHash,
   actionNewImage,
   actionOpenImage,
+  actionWim,
   actionWrite,
 } from "../lib/actions";
 import { useStore } from "../store";
@@ -84,7 +86,7 @@ export function Toolbar() {
       >
         <img src="/app-icon.svg" alt="" className="h-8 w-8" />
         <div className="text-left leading-tight">
-          <div className="text-[14px] font-semibold tracking-tight">IsoForge</div>
+          <div className="text-[14px] font-semibold tracking-tight">MegaISO</div>
           <div className="text-[10.5px] text-zinc-500">v{info?.version ?? "…"}</div>
         </div>
       </button>
@@ -101,6 +103,7 @@ export function Toolbar() {
       <TB icon={<ShieldCheck />} label="Хеш" onClick={actionHash} title="SHA-256 / MD5" />
       <TB icon={<GitCompareArrows />} label="Порівняти" onClick={actionCompare} title="Порівняти два образи" />
       <TB icon={<Usb />} label="Записати" onClick={actionWrite} title="Записати на USB або розділ" />
+      <TB icon={<Layers />} label="WIM/ESD" onClick={actionWim} title="WIM ↔ ESD, видалення та об'єднання редакцій Windows" />
       <div className="flex-1" />
       <TB icon={<Wrench />} label="Утиліти" onClick={() => set({ dialog: { kind: "tools" } })} title="Стан зовнішніх утиліт" />
       <TB
@@ -109,7 +112,7 @@ export function Toolbar() {
         onClick={() => {
           const l = layout === "columns" ? "rows" : "columns";
           try {
-            localStorage.setItem("isoforge.layout", l);
+            localStorage.setItem("megaiso.layout", l);
           } catch {
             /* ignore */
           }

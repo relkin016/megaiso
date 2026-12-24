@@ -17,7 +17,7 @@ const CH = {
 
 function report(r: CompareResult): string {
   const lines = [
-    `IsoForge — порівняння образів`,
+    `MegaISO — порівняння образів`,
     `A: ${r.a.path} (${r.a.label})`,
     `B: ${r.b.path} (${r.b.label})`,
     `Режим: ${r.deep ? "за вмістом (SHA-256)" : "за розміром"}`,

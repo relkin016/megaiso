@@ -1,4 +1,4 @@
-//! Виявлення зовнішніх утиліт (xorriso, 7z, mkfs.*, pkexec…) і підказки щодо встановлення.
+//! Виявлення зовнішніх утиліт (xorriso, genisoimage, wimlib, 7z, mkfs.*, pkexec…) і підказки щодо встановлення.
 
 use crate::error::{AppError, AppResult};
 use serde::Serialize;
@@ -7,6 +7,12 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Xorriso,
+    /// genisoimage / mkisofs — збірка гібридних ISO 9660 + UDF (образи Windows).
+    Genisoimage,
+    /// oscdimg з Windows ADK — UDF-збірка у Windows.
+    Oscdimg,
+    /// wimlib-imagex — WIM / ESD.
+    Wimlib,
     SevenZip,
     MkfsVfat,
     MkfsExfat,
@@ -18,8 +24,11 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 9] = [
+    pub const ALL: [Tool; 12] = [
         Tool::Xorriso,
+        Tool::Genisoimage,
+        Tool::Oscdimg,
+        Tool::Wimlib,
         Tool::SevenZip,
         Tool::MkfsVfat,
         Tool::MkfsExfat,
@@ -33,6 +42,9 @@ impl Tool {
     pub fn id(self) -> &'static str {
         match self {
             Tool::Xorriso => "xorriso",
+            Tool::Genisoimage => "genisoimage",
+            Tool::Oscdimg => "oscdimg",
+            Tool::Wimlib => "wimlib-imagex",
             Tool::SevenZip => "7z",
             Tool::MkfsVfat => "mkfs.vfat",
             Tool::MkfsExfat => "mkfs.exfat",
@@ -46,8 +58,11 @@ impl Tool {
 
     pub fn purpose(self) -> &'static str {
         match self {
-            Tool::Xorriso => "Збірка та редагування ISO-образів",
-            Tool::SevenZip => "Перегляд/розпакування UDF-образів і архівів (zip, 7z, img, wim…)",
+            Tool::Xorriso => "Збірка та редагування ISO-образів (ISO 9660 + Joliet + Rock Ridge)",
+            Tool::Genisoimage => "Збірка гібридних ISO 9660 + UDF (образи Windows, файли > 4 ГБ)",
+            Tool::Oscdimg => "Збірка UDF-образів Windows (Windows ADK)",
+            Tool::Wimlib => "WIM ↔ ESD, видалення та об'єднання редакцій Windows",
+            Tool::SevenZip => "Перегляд архівів (zip, 7z, img, wim…) та нестандартних образів",
             Tool::MkfsVfat => "Форматування розділу у FAT32",
             Tool::MkfsExfat => "Форматування розділу в exFAT",
             Tool::MkfsNtfs => "Форматування розділу в NTFS",
@@ -61,7 +76,7 @@ impl Tool {
     /// Чи потрібна утиліта на поточній платформі.
     pub fn relevant(self) -> bool {
         match self {
-            Tool::PowerShell => cfg!(windows),
+            Tool::PowerShell | Tool::Oscdimg => cfg!(windows),
             Tool::MkfsVfat | Tool::MkfsExfat | Tool::MkfsNtfs | Tool::Pkexec | Tool::Lsblk | Tool::Blkid => {
                 cfg!(target_os = "linux")
             }
@@ -72,6 +87,9 @@ impl Tool {
     fn candidates(self) -> &'static [&'static str] {
         match self {
             Tool::Xorriso => &["xorriso"],
+            Tool::Genisoimage => &["genisoimage", "mkisofs"],
+            Tool::Oscdimg => &["oscdimg"],
+            Tool::Wimlib => &["wimlib-imagex", "wimlib"],
             Tool::SevenZip => &["7z", "7zz"],
             Tool::MkfsVfat => &["mkfs.vfat", "mkfs.fat"],
             Tool::MkfsExfat => &["mkfs.exfat"],
@@ -97,6 +115,36 @@ fn extra_locations(tool: Tool) -> Vec<PathBuf> {
         if tool == Tool::Xorriso {
             v.push(PathBuf::from(r"C:\msys64\usr\bin\xorriso.exe"));
             v.push(PathBuf::from(r"C:\cygwin64\bin\xorriso.exe"));
+        }
+        if tool == Tool::Genisoimage {
+            v.push(PathBuf::from(r"C:\msys64\usr\bin\genisoimage.exe"));
+            v.push(PathBuf::from(r"C:\cygwin64\bin\genisoimage.exe"));
+            v.push(PathBuf::from(r"C:\cygwin64\bin\mkisofs.exe"));
+        }
+        if tool == Tool::Oscdimg {
+            // Windows ADK: каталог залежить від архітектури хоста (amd64 / arm64 / x86).
+            let arch = match std::env::consts::ARCH {
+                "aarch64" => "arm64",
+                "x86" => "x86",
+                _ => "amd64",
+            };
+            for base in ["ProgramFiles(x86)", "ProgramFiles"] {
+                if let Ok(p) = std::env::var(base) {
+                    v.push(
+                        PathBuf::from(p)
+                            .join(r"Windows Kits\10\Assessment and Deployment Kit\Deployment Tools")
+                            .join(arch)
+                            .join(r"Oscdimg\oscdimg.exe"),
+                    );
+                }
+            }
+        }
+        if tool == Tool::Wimlib {
+            for base in ["ProgramFiles", "LOCALAPPDATA"] {
+                if let Ok(p) = std::env::var(base) {
+                    v.push(PathBuf::from(p).join("wimlib").join("wimlib-imagex.exe"));
+                }
+            }
         }
     } else {
         // mkfs.* часто лежать у /sbin, якого може не бути в PATH звичайного користувача.
@@ -163,6 +211,9 @@ pub fn install_hint(tool: Tool) -> String {
         return match tool {
             Tool::SevenZip => "Встановіть 7-Zip з https://www.7-zip.org (або winget install 7zip.7zip)".into(),
             Tool::Xorriso => "Встановіть xorriso через MSYS2 (pacman -S xorriso) і додайте C:\\msys64\\usr\\bin у PATH".into(),
+            Tool::Genisoimage => "Встановіть cdrkit через MSYS2/Cygwin (genisoimage) або Windows ADK (oscdimg)".into(),
+            Tool::Oscdimg => "Встановіть Windows ADK → «Deployment Tools» (oscdimg.exe): https://learn.microsoft.com/windows-hardware/get-started/adk-install".into(),
+            Tool::Wimlib => "Завантажте wimlib для Windows з https://wimlib.net і додайте каталог з wimlib-imagex.exe у PATH".into(),
             Tool::PowerShell => "PowerShell входить до складу Windows — перевірте PATH".into(),
             _ => "Утиліта не потрібна у Windows".into(),
         };
@@ -170,6 +221,8 @@ pub fn install_hint(tool: Tool) -> String {
     if cfg!(target_os = "macos") {
         return format!("brew install {}", match tool {
             Tool::SevenZip => "p7zip",
+            Tool::Genisoimage => "cdrtools",
+            Tool::Wimlib => "wimlib",
             _ => tool.id(),
         });
     }
@@ -185,6 +238,9 @@ pub fn install_hint(tool: Tool) -> String {
     };
     match tool {
         Tool::Xorriso => pkg("xorriso", "xorriso", "libisoburn", "xorriso"),
+        Tool::Genisoimage => pkg("genisoimage", "genisoimage", "cdrtools", "genisoimage"),
+        Tool::Wimlib => pkg("wimtools", "wimlib-utils", "wimlib", "wimlib"),
+        Tool::Oscdimg => "oscdimg потрібен лише у Windows".into(),
         Tool::SevenZip => pkg("p7zip-full", "p7zip p7zip-plugins", "7zip", "7zip"),
         Tool::MkfsVfat => pkg("dosfstools", "dosfstools", "dosfstools", "dosfstools"),
         Tool::MkfsExfat => pkg("exfatprogs", "exfatprogs", "exfatprogs", "exfatprogs"),

@@ -2,13 +2,13 @@
 //! редагування сесії → перезбірка тими самими аргументами, що й у застосунку → перевірка.
 //! Пропускається, якщо xorriso не встановлено.
 
-use isoforge_lib::domain::compare;
-use isoforge_lib::domain::grub;
-use isoforge_lib::domain::plan::BuildOptions;
-use isoforge_lib::domain::session::{BaseEntry, Session, ROOT};
-use isoforge_lib::image::{self, ImageKind};
-use isoforge_lib::jobs::xorriso_args;
-use isoforge_lib::tools::{self, Tool};
+use megaiso_lib::domain::compare;
+use megaiso_lib::domain::grub;
+use megaiso_lib::domain::plan::BuildOptions;
+use megaiso_lib::domain::session::{BaseEntry, Session, ROOT};
+use megaiso_lib::image::{self, ImageKind};
+use megaiso_lib::jobs::xorriso_args;
+use megaiso_lib::tools::{self, Tool};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
@@ -55,8 +55,8 @@ fn create_open_edit_rebuild_roundtrip() {
     let warnings = s.add_host_paths(ROOT, &entries).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     let iso1 = tmp.path().join("one.iso");
-    let opts = BuildOptions { output: iso1.display().to_string(), volume_id: "TEST_ISO".into(), keep_boot: true };
-    run(xorriso_args(None, None, &iso1, &opts, None, &s.edit_ops()));
+    let opts = BuildOptions::new(iso1.display().to_string(), "TEST_ISO");
+    run(xorriso_args(None, None, &iso1, &opts, None, &s.edit_ops(), true));
 
     // 2. Нативне читання: Rock Ridge імена, глибокі каталоги, вміст.
     let img = image::open_image(&iso1).unwrap();
@@ -110,8 +110,8 @@ fn create_open_edit_rebuild_roundtrip() {
     s2.add_host_paths(docs, std::slice::from_ref(&extra)).unwrap();
 
     let iso2 = tmp.path().join("two.iso");
-    let opts2 = BuildOptions { output: iso2.display().to_string(), volume_id: "EDITED".into(), keep_boot: true };
-    run(xorriso_args(Some(&iso1), None, &iso2, &opts2, Some("keep"), &s2.edit_ops()));
+    let opts2 = BuildOptions::new(iso2.display().to_string(), "EDITED");
+    run(xorriso_args(Some(&iso1), None, &iso2, &opts2, Some("keep"), &s2.edit_ops(), true));
 
     let img2 = image::open_image(&iso2).unwrap();
     assert_eq!(img2.label(), "EDITED");

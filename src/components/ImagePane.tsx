@@ -7,6 +7,7 @@ import {
   FolderPlus,
   FolderTree,
   Hammer,
+  Layers,
   Loader2,
   PackageOpen,
   Pencil,
@@ -26,9 +27,10 @@ import {
   actionOpenImage,
   actionRename,
   actionRestore,
+  actionWimFromImage,
   hasChanges,
 } from "../lib/actions";
-import { api, type DirTreeNode, type NodeView } from "../lib/api";
+import { api, isWimName, type DirTreeNode, type NodeView } from "../lib/api";
 import { bytes, date, plural } from "../lib/format";
 import { nextSelection } from "../lib/selection";
 import { imageDropKey, useStore } from "../store";
@@ -188,6 +190,14 @@ export function ImagePane() {
       e?.isDir && e.status !== "deleted" && { label: "Відкрити", icon: <FolderOpen className="h-4 w-4" />, onClick: () => void goDir(e.id) },
       anyLive && { label: "Витягнути в папку ліворуч", icon: <PackageOpen className="h-4 w-4" />, onClick: () => void actionExtract(false) },
       anyLive && { label: "Витягнути в…", icon: <PackageOpen className="h-4 w-4" />, onClick: () => void actionExtract(true) },
+      nodes.length === 1 &&
+        !nodes[0].isDir &&
+        nodes[0].status !== "deleted" &&
+        isWimName(nodes[0].name) && {
+          label: "Редакції WIM/ESD… (з заміною в образі)",
+          icon: <Layers className="h-4 w-4" />,
+          onClick: () => void actionWimFromImage(nodes[0]),
+        },
       { separator: true, label: "" },
       nodes.length === 1 && anyLive && { label: "Перейменувати", icon: <Pencil className="h-4 w-4" />, shortcut: "F2", onClick: actionRename },
       anyLive && { label: "Видалити з образу", icon: <Trash2 className="h-4 w-4" />, shortcut: "Del", danger: true, onClick: () => void actionDelete() },
@@ -213,7 +223,14 @@ export function ImagePane() {
       },
     });
 
-  const kindTag = session.kind === "new" ? "новий" : session.kind === "iso9660" ? "ISO 9660" : session.kind.replace("7z:", "7-Zip: ");
+  const kindTag =
+    session.kind === "new"
+      ? "новий"
+      : session.kind === "iso9660"
+        ? "ISO 9660"
+        : session.kind.startsWith("udf:")
+          ? `UDF ${session.kind.slice(4)}`
+          : session.kind.replace("7z:", "7-Zip: ");
 
   return (
     <section
@@ -235,7 +252,10 @@ export function ImagePane() {
           {iso?.hasElTorito && <Tag tone="green">завантажувальний</Tag>}
           {iso?.hasRockRidge && <Tag>Rock Ridge</Tag>}
           {iso?.hasJoliet && <Tag>Joliet</Tag>}
-          {iso?.hasUdf && <Tag tone="amber">UDF</Tag>}
+          {iso?.hasUdf && !session.kind.startsWith("udf:") && <Tag tone="amber">UDF</Tag>}
+          {session.arches?.map((a) => (
+            <Tag key={a}>{a}</Tag>
+          ))}
         </div>
         <IconButton title="Показати/сховати дерево" active={showTree} onClick={() => setShowTree(!showTree)}>
           <FolderTree className="h-4 w-4" />

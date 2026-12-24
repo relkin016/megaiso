@@ -205,12 +205,24 @@ const CHUNK: usize = 4 * 1024 * 1024;
 fn raw_write(req: &WriteRequest, dev: &BlockDevice, rep: &dyn Reporter, cancel: &AtomicBool) -> AppResult<Value> {
     unmount_all(dev, rep)?;
     let mut src = File::open(&req.image_path)?;
-    let total = src.metadata()?.len();
     let (mut dst, _locks) = open_target(dev, rep)?;
+    rep.log("info", &format!("Запис {} → {}", req.image_path, dev.path));
+    let (written, verified) = stream_copy(&mut src, &mut dst, req.verify, rep, cancel)?;
+    drop(dst);
+    if req.mode == WriteMode::RawDisk && cfg!(target_os = "linux") {
+        let _ = proc::run_capture(proc::command("blockdev").args(["--rereadpt", &dev.path]));
+    }
+    Ok(json!({ "written": written, "verified": verified, "target": dev.path }))
+}
+
+/// Побайтовий запис `src` у `dst` (пристрій або файл) з опційною перевіркою читанням.
+/// Повертає (записано байтів, перевірено).
+pub fn stream_copy(src: &mut File, dst: &mut File, verify: bool, rep: &dyn Reporter, cancel: &AtomicBool) -> AppResult<(u64, bool)> {
+    let total = src.metadata()?.len();
+    src.seek(SeekFrom::Start(0))?;
     let mut buf = vec![0u8; CHUNK];
     let mut written = 0u64;
-    let write_share = if req.verify { 0.5 } else { 1.0 };
-    rep.log("info", &format!("Запис {} → {}", req.image_path, dev.path));
+    let write_share = if verify { 0.5 } else { 1.0 };
     loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = dst.sync_all();
@@ -244,48 +256,43 @@ fn raw_write(req: &WriteRequest, dev: &BlockDevice, rep: &dyn Reporter, cancel: 
     rep.progress(Some(write_share), "Скидання кешів на пристрій…");
     dst.sync_all()?;
 
-    let mut verified = false;
-    if req.verify {
-        #[cfg(target_os = "linux")]
-        unsafe {
-            use std::os::unix::io::AsRawFd;
-            // Скидаємо page cache, щоб перевірка читала саме носій.
-            libc::posix_fadvise(dst.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
-        }
-        src.seek(SeekFrom::Start(0))?;
-        dst.seek(SeekFrom::Start(0))?;
-        let mut a = vec![0u8; CHUNK];
-        let mut b = vec![0u8; CHUNK];
-        let mut checked = 0u64;
-        while checked < total {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(AppError::new("Перевірку скасовано (запис завершено)"));
-            }
-            let want = ((total - checked) as usize).min(CHUNK);
-            src.read_exact(&mut a[..want])?;
-            let read_len = if cfg!(windows) { want.div_ceil(512) * 512 } else { want };
-            dst.read_exact(&mut b[..read_len]).map_err(|e| AppError::new(format!("Помилка читання для перевірки: {e}")))?;
-            if a[..want] != b[..want] {
-                let off = a[..want].iter().zip(&b[..want]).position(|(x, y)| x != y).unwrap_or(0) as u64 + checked;
-                return Err(AppError::with_hint(
-                    format!("Перевірка не пройдена: дані відрізняються на зміщенні {off}"),
-                    "Носій може бути пошкоджений або підробленого об'єму",
-                ));
-            }
-            checked += want as u64;
-            rep.progress(
-                Some(0.5 + 0.5 * checked as f64 / total.max(1) as f64),
-                &format!("Перевірка: {} / {}", plan::human(checked), plan::human(total)),
-            );
-        }
-        verified = true;
-        rep.log("success", "Перевірка пройдена: записані дані збігаються з образом");
+    if !verify {
+        return Ok((written, false));
     }
-    drop(dst);
-    if req.mode == WriteMode::RawDisk && cfg!(target_os = "linux") {
-        let _ = proc::run_capture(proc::command("blockdev").args(["--rereadpt", &dev.path]));
+    #[cfg(target_os = "linux")]
+    unsafe {
+        use std::os::unix::io::AsRawFd;
+        // Скидаємо page cache, щоб перевірка читала саме носій.
+        libc::posix_fadvise(dst.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
     }
-    Ok(json!({ "written": written, "verified": verified, "target": dev.path }))
+    src.seek(SeekFrom::Start(0))?;
+    dst.seek(SeekFrom::Start(0))?;
+    let mut a = vec![0u8; CHUNK];
+    let mut b = vec![0u8; CHUNK];
+    let mut checked = 0u64;
+    while checked < total {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(AppError::new("Перевірку скасовано (запис завершено)"));
+        }
+        let want = ((total - checked) as usize).min(CHUNK);
+        src.read_exact(&mut a[..want])?;
+        let read_len = if cfg!(windows) { want.div_ceil(512) * 512 } else { want };
+        dst.read_exact(&mut b[..read_len]).map_err(|e| AppError::new(format!("Помилка читання для перевірки: {e}")))?;
+        if a[..want] != b[..want] {
+            let off = a[..want].iter().zip(&b[..want]).position(|(x, y)| x != y).unwrap_or(0) as u64 + checked;
+            return Err(AppError::with_hint(
+                format!("Перевірка не пройдена: дані відрізняються на зміщенні {off}"),
+                "Носій може бути пошкоджений або підробленого об'єму",
+            ));
+        }
+        checked += want as u64;
+        rep.progress(
+            Some(0.5 + 0.5 * checked as f64 / total.max(1) as f64),
+            &format!("Перевірка: {} / {}", plan::human(checked), plan::human(total)),
+        );
+    }
+    rep.log("success", "Перевірка пройдена: записані дані збігаються з образом");
+    Ok((written, true))
 }
 
 // ----------------------------------------------------------------------------
@@ -362,7 +369,7 @@ fn format_partition(dev: &BlockDevice, fs: FsKind, label: &str, rep: &dyn Report
 }
 
 fn mount_partition(dev: &BlockDevice, fs: FsKind) -> AppResult<Mounted> {
-    let dir = PathBuf::from(format!("/run/isoforge-{}", std::process::id()));
+    let dir = PathBuf::from(format!("/run/megaiso-{}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
     let mut m = Mounted { dir: dir.clone(), mounted: false };
     let types: &[&str] = match fs {
@@ -372,7 +379,13 @@ fn mount_partition(dev: &BlockDevice, fs: FsKind) -> AppResult<Mounted> {
     };
     let mut last = String::new();
     for t in types {
-        let out = proc::run_capture(proc::command("mount").args(["-t", t, &dev.path]).arg(&dir))?;
+        // Імена у UTF-8: для FAT ядро інакше може використати iocharset=ascii/iso8859-1.
+        let opts: &[&str] = match *t {
+            "vfat" => &["-o", "utf8=1"],
+            "exfat" => &["-o", "iocharset=utf8"],
+            _ => &[],
+        };
+        let out = proc::run_capture(proc::command("mount").args(["-t", t]).args(opts).arg(&dev.path).arg(&dir))?;
         if out.ok() {
             m.mounted = true;
             return Ok(m);
@@ -402,7 +415,7 @@ fn fs_uuid(dev: &BlockDevice, fs: FsKind) -> Option<String> {
 
 fn extract_boot(req: &WriteRequest, dev: &BlockDevice, plan: &WritePlan, img: &OpenedImage, facts: &ImageFacts, rep: &dyn Reporter, cancel: &AtomicBool) -> AppResult<Value> {
     let fs = req.filesystem.unwrap_or(FsKind::Fat32);
-    let label = plan.new_label.clone().unwrap_or_else(|| "ISOFORGE".into());
+    let label = plan.new_label.clone().unwrap_or_else(|| "MEGAISO".into());
     unmount_all(dev, rep)?;
     format_partition(dev, fs, &label, rep)?;
 
@@ -461,7 +474,7 @@ fn extract_boot(req: &WriteRequest, dev: &BlockDevice, plan: &WritePlan, img: &O
         iso_volume_id: facts.volume_id.clone(),
     };
     let cfg = grub::generate(&boot, &target, APP_VERSION);
-    let cfg_dir = root.join("isoforge");
+    let cfg_dir = root.join("megaiso");
     std::fs::create_dir_all(&cfg_dir)?;
     std::fs::write(cfg_dir.join("grub.cfg"), &cfg)?;
     #[cfg(unix)]
@@ -470,7 +483,7 @@ fn extract_boot(req: &WriteRequest, dev: &BlockDevice, plan: &WritePlan, img: &O
     }
     rep.progress(Some(0.99), "Відмонтування");
     drop(_mount);
-    rep.log("success", &format!("Розділ {} готовий; меню GRUB збережено в isoforge/grub.cfg", dev.path));
+    rep.log("success", &format!("Розділ {} готовий; меню GRUB збережено в megaiso/grub.cfg", dev.path));
     Ok(json!({
         "target": dev.path,
         "uuid": uuid,
@@ -520,6 +533,35 @@ pub fn execute(req: &WriteRequest, confirm: &str, expected_size: u64, rep: &dyn 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Quiet;
+    impl Reporter for Quiet {
+        fn progress(&self, _: Option<f64>, _: &str) {}
+        fn log(&self, _: &str, _: &str) {}
+    }
+
+    #[test]
+    fn raw_copy_to_file_target_with_verify() {
+        let d = tempfile::tempdir().unwrap();
+        let img = d.path().join("img.iso");
+        let data: Vec<u8> = (0..(CHUNK * 2 + 12345)).map(|i| (i * 7 % 256) as u8).collect();
+        std::fs::write(&img, &data).unwrap();
+        // «Пристрій» більший за образ і заповнений сміттям — хвіст має лишитися, початок — збігатися.
+        let dev = d.path().join("dev.img");
+        std::fs::write(&dev, vec![0xAAu8; data.len() + 4096]).unwrap();
+        let mut src = File::open(&img).unwrap();
+        let mut dst = std::fs::OpenOptions::new().read(true).write(true).open(&dev).unwrap();
+        let (n, verified) = stream_copy(&mut src, &mut dst, true, &Quiet, &AtomicBool::new(false)).unwrap();
+        assert_eq!(n, data.len() as u64);
+        assert!(verified);
+        let got = std::fs::read(&dev).unwrap();
+        assert_eq!(&got[..data.len()], &data[..]);
+        assert!(got[data.len()..].iter().all(|&b| b == 0xAA));
+        // Скасування.
+        let mut src = File::open(&img).unwrap();
+        let cancel = AtomicBool::new(true);
+        assert!(stream_copy(&mut src, &mut dst, false, &Quiet, &cancel).is_err());
+    }
 
     #[test]
     fn parses_volume_serials() {

@@ -11,6 +11,7 @@ import { BuildDialog } from "./dialogs/BuildDialog";
 import { CompareDialog } from "./dialogs/CompareDialog";
 import { HashDialog } from "./dialogs/HashDialog";
 import { AboutDialog, PromptDialog, ToolsDialog } from "./dialogs/SmallDialogs";
+import { WimDialog } from "./dialogs/WimDialog";
 import { WriteDialog } from "./dialogs/WriteDialog";
 import {
   actionAddSelectedFs,
@@ -45,6 +46,8 @@ function Dialogs() {
       return <WriteDialog image={dialog.image} />;
     case "tools":
       return <ToolsDialog />;
+    case "wim":
+      return <WimDialog sources={dialog.sources} replace={dialog.replace} />;
     case "about":
       return <AboutDialog />;
     case "prompt":
@@ -64,7 +67,7 @@ export default function App() {
     void (async () => {
       let start: string | null = null;
       try {
-        start = localStorage.getItem("isoforge.lastDir");
+        start = localStorage.getItem("megaiso.lastDir");
       } catch {
         /* ignore */
       }

@@ -11,10 +11,20 @@ const MAX_DIR_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 2_000_000;
 const MAX_DEPTH: usize = 128;
 
+/// Ділянка даних файлу: абсолютна байтова позиція в образі та довжина.
+/// `pos == Extent::SPARSE` — розріджена ділянка (читається як нулі, буває в UDF).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Extent {
-    pub lba: u32,
+    pub pos: u64,
     pub len: u64,
+}
+
+impl Extent {
+    pub const SPARSE: u64 = u64::MAX;
+
+    pub fn at_lba(lba: u32, len: u64) -> Self {
+        Extent { pos: lba as u64 * SECTOR, len }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +53,66 @@ pub struct IsoInfo {
     pub volume_bytes: u64,
     /// Звідки взято імена: "Rock Ridge", "Joliet" або "ISO 9660".
     pub names_from: String,
+    /// Записи каталогу El Torito (для відтворення завантаження при збірці з каталогу).
+    #[serde(skip)]
+    pub boot_entries: Vec<BootEntry>,
+    #[serde(skip)]
+    pub boot_catalog_lba: Option<u32>,
+}
+
+/// Запис завантаження El Torito.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootEntry {
+    /// 0 — x86 BIOS, 0xEF — UEFI, 1 — PowerPC, 2 — Mac.
+    pub platform: u8,
+    /// 0 — без емуляції, 1–3 — емуляція дискети, 4 — жорсткого диска.
+    pub media: u8,
+    pub lba: u32,
+    /// Кількість віртуальних 512-байтних секторів для завантаження.
+    pub sectors: u16,
+}
+
+/// Читає каталог El Torito: початковий запис і всі секції (BIOS, UEFI…).
+pub fn read_boot_catalog(catalog: &[u8]) -> Vec<BootEntry> {
+    let mut out = Vec::new();
+    if catalog.len() < 64 || catalog[0] != 1 || catalog[30] != 0x55 || catalog[31] != 0xAA {
+        return out;
+    }
+    let entry = |e: &[u8], platform: u8| BootEntry {
+        platform,
+        media: e[1] & 0x0f,
+        sectors: u16::from_le_bytes([e[6], e[7]]),
+        lba: le32(&e[8..12]),
+    };
+    if catalog[32] == 0x88 {
+        out.push(entry(&catalog[32..64], catalog[1]));
+    }
+    let mut off = 64;
+    while off + 32 <= catalog.len() {
+        let h = &catalog[off..off + 32];
+        if h[0] != 0x90 && h[0] != 0x91 {
+            break;
+        }
+        let platform = h[1];
+        let count = u16::from_le_bytes([h[2], h[3]]) as usize;
+        off += 32;
+        let mut seen = 0;
+        while seen < count && off + 32 <= catalog.len() {
+            let e = &catalog[off..off + 32];
+            off += 32;
+            if e[0] == 0x44 {
+                continue; // запис-розширення
+            }
+            seen += 1;
+            if e[0] == 0x88 {
+                out.push(entry(e, platform));
+            }
+        }
+        if h[0] == 0x91 {
+            break;
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -287,11 +357,12 @@ struct Descriptors {
     pvd: Option<Vec<u8>>,
     joliet: Option<Vec<u8>>,
     el_torito: bool,
+    catalog_lba: Option<u32>,
     udf: bool,
 }
 
 fn scan_descriptors<R: Read + Seek>(r: &mut R) -> io::Result<Descriptors> {
-    let mut d = Descriptors { pvd: None, joliet: None, el_torito: false, udf: false };
+    let mut d = Descriptors { pvd: None, joliet: None, el_torito: false, catalog_lba: None, udf: false };
     let mut terminated = false;
     for lba in 16..16 + 64u64 {
         let s = match read_sectors(r, lba, SECTOR) {
@@ -301,7 +372,10 @@ fn scan_descriptors<R: Read + Seek>(r: &mut R) -> io::Result<Descriptors> {
         let id = &s[1..6];
         match id {
             b"CD001" if !terminated => match s[0] {
-                0 if &s[7..30] == b"EL TORITO SPECIFICATION" => d.el_torito = true,
+                0 if &s[7..30] == b"EL TORITO SPECIFICATION" => {
+                    d.el_torito = true;
+                    d.catalog_lba = Some(le32(&s[0x47..0x4b]));
+                }
                 1 if d.pvd.is_none() => d.pvd = Some(s),
                 2 => {
                     let esc = &s[88..120];
@@ -342,6 +416,8 @@ pub fn read_iso<R: Read + Seek>(r: &mut R) -> Result<IsoImage, String> {
         has_rock_ridge: false,
         has_udf: d.udf,
         has_el_torito: d.el_torito,
+        boot_catalog_lba: d.catalog_lba,
+        boot_entries: d.catalog_lba.and_then(|lba| read_sectors(r, lba as u64, SECTOR).ok()).map(|c| read_boot_catalog(&c)).unwrap_or_default(),
         volume_bytes: le32(&pvd[80..84]) as u64 * SECTOR,
         names_from: String::new(),
     };
@@ -432,7 +508,7 @@ pub fn read_iso<R: Read + Seek>(r: &mut R) -> Result<IsoImage, String> {
             // Продовження multi-extent файлу.
             if let Some(p) = pending.as_mut() {
                 if p.name == name && !is_dir {
-                    p.extents.push(Extent { lba, len });
+                    p.extents.push(Extent::at_lba(lba, len));
                     p.size += len;
                     if !rec.multi_extent() {
                         children.push(pending.take().unwrap());
@@ -447,7 +523,7 @@ pub fn read_iso<R: Read + Seek>(r: &mut R) -> Result<IsoImage, String> {
                 is_dir,
                 size: if is_dir { 0 } else { len },
                 mtime: rec.mtime,
-                extents: if is_dir { Vec::new() } else { vec![Extent { lba, len }] },
+                extents: if is_dir { Vec::new() } else { vec![Extent::at_lba(lba, len)] },
             };
             if is_dir {
                 if depth + 1 > MAX_DEPTH || !visited.insert(lba) {
@@ -484,11 +560,18 @@ pub fn copy_extents<R: Read + Seek, W: Write>(
 ) -> io::Result<()> {
     let mut buf = vec![0u8; 1 << 20];
     for ext in extents {
-        r.seek(SeekFrom::Start(ext.lba as u64 * SECTOR))?;
+        let sparse = ext.pos == Extent::SPARSE;
+        if sparse {
+            buf.fill(0);
+        } else {
+            r.seek(SeekFrom::Start(ext.pos))?;
+        }
         let mut left = ext.len;
         while left > 0 {
             let n = left.min(buf.len() as u64) as usize;
-            r.read_exact(&mut buf[..n])?;
+            if !sparse {
+                r.read_exact(&mut buf[..n])?;
+            }
             w.write_all(&buf[..n])?;
             left -= n as u64;
             if !on_progress(n as u64) {
@@ -673,6 +756,28 @@ mod tests {
     fn rejects_non_iso() {
         let junk = vec![0u8; 64 * 2048];
         assert!(read_iso(&mut Cursor::new(junk)).is_err());
+    }
+
+    #[test]
+    fn parses_boot_catalog() {
+        let mut c = vec![0u8; 2048];
+        c[0] = 1;
+        c[30] = 0x55;
+        c[31] = 0xAA;
+        // Початковий запис: BIOS, без емуляції, 4 сектори, LBA 30.
+        c[32] = 0x88;
+        c[38] = 4;
+        c[40..44].copy_from_slice(&30u32.to_le_bytes());
+        // Остання секція: UEFI, 1 запис, LBA 40.
+        c[64] = 0x91;
+        c[65] = 0xEF;
+        c[66] = 1;
+        c[96] = 0x88;
+        c[102] = 0;
+        c[104..108].copy_from_slice(&40u32.to_le_bytes());
+        let e = read_boot_catalog(&c);
+        assert_eq!(e, vec![BootEntry { platform: 0, media: 0, lba: 30, sectors: 4 }, BootEntry { platform: 0xEF, media: 0, lba: 40, sectors: 0 }]);
+        assert!(read_boot_catalog(&[0u8; 64]).is_empty());
     }
 
     #[test]

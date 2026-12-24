@@ -263,6 +263,9 @@ pub fn parse_windows(json: &str) -> Result<Vec<BlockDevice>, String> {
 }
 
 #[cfg(test)]
+pub use tests::{LSBLK as TEST_LSBLK, WIN as TEST_WIN};
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -332,6 +335,3 @@ mod tests {
         assert_eq!(usb.children[0].part_type, "0xc");
     }
 }
-
-#[cfg(test)]
-pub use tests::{LSBLK as TEST_LSBLK, WIN as TEST_WIN};

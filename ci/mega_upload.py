@@ -4,11 +4,12 @@ MEGA відповідає на логін HTTP 402 з викликом X-Hashcas
 тому requests.post у модулі mega підмінено обгорткою, що розв'язує виклик і повторює запит.
 
 Після завантаження на MEGA лишаються лише KEEP (типово 2) останніх версій кожного типу пакета
-(IsoForge-X.Y.Z-amd64.deb, -x86_64.AppImage, -x86_64.rpm) — поточна і попередня для відкату.
+(MegaISO-X.Y.Z-amd64.deb, -x86_64.AppImage, -x86_64.rpm, -arm64.deb, -windows-x64.zip…) — поточна і попередня
+для відкату. Старі пакети під назвою IsoForge (до перейменування) рахуються як ті самі типи.
 
 Залежності: pip install mega.py==1.0.8 && pip install -U "tenacity>=8".
 Облікові дані — змінні MEGA_LOGIN / MEGA_PASSWORD.
-Використання: python3 ci/mega_upload.py release/IsoForge-0.1.0-x86_64.AppImage [...]
+Використання: python3 ci/mega_upload.py release/MegaISO-0.1.0-x86_64.AppImage [...]
 """
 import base64
 import hashlib
@@ -65,7 +66,10 @@ def sha256(path):
     return h.hexdigest()
 
 
-PATTERN = re.compile(r"IsoForge-(\d+\.\d+\.\d+)-(amd64\.deb|x86_64\.AppImage|x86_64\.rpm|windows-x64\.zip)")
+PATTERN = re.compile(
+    r"(?:MegaISO|IsoForge)-(\d+\.\d+\.\d+)-"
+    r"(amd64\.deb|x86_64\.AppImage|x86_64\.rpm|arm64\.deb|aarch64\.rpm|windows-x64\.zip|windows-arm64\.zip)"
+)
 
 
 def version_key(v):

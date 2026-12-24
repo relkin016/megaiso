@@ -176,7 +176,7 @@ export function WriteDialog({ image: image0 }: { image?: string }) {
 
   const saveGrub = async () => {
     if (!grubText) return;
-    const p = await save({ title: "Зберегти фрагмент GRUB", defaultPath: "40_isoforge.cfg" });
+    const p = await save({ title: "Зберегти фрагмент GRUB", defaultPath: "40_megaiso.cfg" });
     if (!p) return;
     try {
       await api.saveTextFile(p, grubText);
@@ -230,7 +230,7 @@ export function WriteDialog({ image: image0 }: { image?: string }) {
         {task.state === "done" && grubText && (
           <div className="mt-4">
             <div className="mb-1 flex items-center justify-between">
-              <span className="text-[12.5px] font-semibold">Фрагмент меню GRUB2 (також записано у isoforge/grub.cfg на розділі)</span>
+              <span className="text-[12.5px] font-semibold">Фрагмент меню GRUB2 (також записано у megaiso/grub.cfg на розділі)</span>
               <CopyButton text={grubText} />
             </div>
             <pre className="selectable max-h-72 overflow-auto rounded-md bg-zinc-100 p-2.5 font-mono text-[11.5px] dark:bg-zinc-950">{grubText}</pre>

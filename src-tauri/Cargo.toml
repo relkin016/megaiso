@@ -1,13 +1,13 @@
 [package]
-name = "isoforge"
-version = "0.1.0"
-description = "IsoForge — кросплатформний редактор ISO-образів і запис на USB/розділи"
+name = "megaiso"
+version = "0.2.0"
+description = "MegaISO — кросплатформний редактор ISO-образів і запис на USB/розділи"
 authors = ["Relkin016"]
 edition = "2021"
 rust-version = "1.82"
 
 [lib]
-name = "isoforge_lib"
+name = "megaiso_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
